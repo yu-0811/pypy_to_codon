@@ -11,7 +11,6 @@ import math
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import tokenize
@@ -74,6 +73,17 @@ def {name}(stream, size=-1):
     "ignore": '''
 def {name}(*args, **kwargs):
     pass
+''',
+    "exit": '''
+def {name}(code=None):
+    if code is None:
+        raise SystemExit(0)
+    if isinstance(code, int) or isinstance(code, bool):
+        raise SystemExit(int(code))
+    from sys import stderr
+    stderr.write(str(code) + "\\n")
+    stderr.flush()
+    raise SystemExit(1)
 ''',
     "isqrt": '''
 def {name}(n: int) -> int:
@@ -155,10 +165,17 @@ MEMBERS = {
     "sys.setrecursionlimit": "ignore",
     "sys.set_int_max_str_digits": "ignore",
     "pypyjit.set_param": "ignore",
+    "warnings.warn": "ignore",
     "math.isqrt": "isqrt",
     "math.comb": "comb",
     "math.perm": "perm",
     "itertools.pairwise": "pairwise",
+}
+SUPPRESSED_MODULE_MEMBERS = {"pypyjit": "pypyjit.set_param", "warnings": "warnings.warn"}
+WARNING_TYPES = {
+    "Warning", "UserWarning", "DeprecationWarning", "PendingDeprecationWarning", "SyntaxWarning",
+    "RuntimeWarning", "FutureWarning", "ImportWarning", "UnicodeWarning", "BytesWarning",
+    "ResourceWarning", "EncodingWarning",
 }
 MEMOIZATION_WARNINGS = {
     "functools.cache": "functools.cache は手動でメモ化に置き換えてください",
@@ -173,6 +190,10 @@ READERS = {f"{STDIN}.read", f"{STDIN}.readline", *BINARY_READERS}
 BUFFER_WARNING = "sys.stdin.buffer を文字列入力に変換しました。バイト列としての利用箇所を確認してください"
 INT_MIN = -(1 << 63)
 INT_MAX = (1 << 63) - 1
+CONVERSION_HEADER = (
+    "# Converted by https://github.com/yu-0811/pypy_to_codon\n"
+    "# Original source (before conversion)\n"
+)
 
 
 @dataclass(frozen=True, order=True)
@@ -289,6 +310,14 @@ def terminates(statements):
             and terminates(last.body) and terminates(last.orelse))
 
 
+def single_return_expression(function):
+    body = function.body[ast.get_docstring(function, clean=False) is not None:]
+    if (len(body) == 1 and isinstance(body[0], ast.Return)
+            and not any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(body[0]))):
+        return body[0].value
+    return None
+
+
 class Converter(ast.NodeVisitor):
     def __init__(self, source, tree):
         self.source = Source(source)
@@ -298,6 +327,10 @@ class Converter(ast.NodeVisitor):
         self.bindings = binding_counts(self.parents)
         self.loaded_names = {node.id for node in self.parents if isinstance(node, ast.Name)
                              and isinstance(node.ctx, ast.Load)}
+        self.plain_functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                                and not node.decorator_list and self.bindings[node.name] == 1
+                                and not getattr(node, "type_params", ())]
+        self.iterator_functions = set()
         self.paths = {}
         self.shims = {}
         self.int_methods = set()
@@ -365,11 +398,8 @@ class Converter(ast.NodeVisitor):
     def relax_string_annotations(self):
         if self.bindings["str"] or self.bindings["*"] or DYNAMIC_LOOKUP & self.loaded_names:
             return
-        functions = [node for node in self.tree.body if isinstance(node, ast.FunctionDef)
-                     and not node.decorator_list and self.bindings[node.name] == 1
-                     and not getattr(node, "type_params", ())]
         hinted = {}
-        for function in functions:
+        for function in self.plain_functions:
             parameters = function.args.posonlyargs + function.args.args
             string_parameters = [(i, arg) for i, arg in enumerate(parameters)
                                  if isinstance(arg.annotation, ast.Name) and arg.annotation.id == "str"]
@@ -391,10 +421,8 @@ class Converter(ast.NodeVisitor):
                 return node.func.id in list_functions or (node.func.id == "list" and not self.bindings["list"])
             return False
 
-        for function in functions:
-            body = function.body[ast.get_docstring(function, clean=False) is not None:]
-            if (len(body) == 1 and isinstance(body[0], ast.Return) and is_list(body[0].value)
-                    and not any(isinstance(expr, (ast.Yield, ast.YieldFrom)) for expr in ast.walk(body[0]))):
+        for function in self.plain_functions:
+            if is_list(single_return_expression(function)):
                 list_functions.add(function.name)
         for node in self.tree.body:
             if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -496,7 +524,27 @@ class Converter(ast.NodeVisitor):
 
     def note_setting(self, node, path):
         if path == "sys.setrecursionlimit":
-            self.warn(node, "setrecursionlimit を無効化しました。深い再帰では実行時のスタック容量を確認してください")
+            self.warn(node, "setrecursionlimit を無効化しました")
+        elif path == "warnings.warn":
+            self.warn(node, "warnings.warn を無効化しました")
+
+    def removable_warning(self, statement):
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            return False
+        call = statement.value
+
+        def trivial(value):
+            return (isinstance(value, ast.Constant) or isinstance(value, ast.Name)
+                    and value.id in WARNING_TYPES and not self.bindings[value.id])
+
+        return (self.safe_path(call.func) == "warnings.warn"
+                and all(trivial(value) for value in call.args)
+                and all(option.arg and trivial(option.value) for option in call.keywords)
+                and not self.source.comments_in(*self.source.span(statement)))
+
+    def uses_of(self, name):
+        return (node for node in self.parents if isinstance(node, ast.Name)
+                and node.id == name and isinstance(node.ctx, ast.Load))
 
     def replace_import(self, node, aliases, assignments):
         start, end = self.source.span(node)
@@ -513,19 +561,18 @@ class Converter(ast.NodeVisitor):
     def visit_Import(self, node):
         aliases = []
         for alias in node.names:
-            if alias.name != "pypyjit":
+            member = SUPPRESSED_MODULE_MEMBERS.get(alias.name)
+            if member is None:
                 aliases.append(alias)
                 continue
             name = binding_name(node, alias)
-            used = (ref for ref in self.parents if isinstance(ref, ast.Name)
-                    and ref.id == name and isinstance(ref.ctx, ast.Load))
-            if (self.parents[node] is self.tree and self.paths.get(name) == "pypyjit"
+            if (self.parents[node] is self.tree and self.paths.get(name) == alias.name
                     and all(isinstance(self.parents[ref], ast.Attribute)
-                            and self.safe_path(self.parents[ref]) == "pypyjit.set_param"
+                            and self.safe_path(self.parents[ref]) == member
                             and not self.source.comments_in(*self.source.span(self.parents[ref]))
-                            for ref in used)):
+                            for ref in self.uses_of(name))):
                 continue
-            self.warn(node, "pypyjit の利用箇所を手動で変換してください")
+            self.warn(node, f"{alias.name} の利用箇所を手動で変換してください")
             aliases.append(alias)
         if len(aliases) != len(node.names):
             self.replace_import(node, aliases, [])
@@ -545,13 +592,14 @@ class Converter(ast.NodeVisitor):
             path = f"{node.module}.{alias.name}"
             name = binding_name(node, alias)
             if path in MEMOIZATION_WARNINGS:
-                uses = [ref for ref in self.parents if isinstance(ref, ast.Name)
-                        and ref.id == name and isinstance(ref.ctx, ast.Load)]
-                if self.paths.get(name) == path and all(ref in self.cache_references for ref in uses):
+                if self.paths.get(name) == path and all(ref in self.cache_references for ref in self.uses_of(name)):
                     continue
                 self.warn(alias, MEMOIZATION_WARNINGS[path])
             kind = MEMBERS.get(path)
             if kind and self.paths.get(name) == path and path not in self.mutated_paths:
+                if path == "warnings.warn" and all(self.removable_warning(self.parents.get(self.parents[ref]))
+                                                   for ref in self.uses_of(name)):
+                    continue
                 assignments.append(f"{name} = {self.shim(kind)}")
                 self.note_setting(alias, path)
             else:
@@ -564,6 +612,50 @@ class Converter(ast.NodeVisitor):
             reference = child.func if isinstance(child, ast.Call) else child
             if reference not in self.cache_references:
                 self.visit(child)
+
+    def normalize_constructor_receiver(self, method):
+        parameters = method.args.posonlyargs + method.args.args
+        if not parameters or parameters[0].arg == "self" or method.decorator_list:
+            return
+        receiver = parameters[0]
+        nodes = [node for statement in method.body for node in ast.walk(statement)]
+        local = binding_counts(nodes)
+        if (local[receiver.arg] or local["self"] or binding_counts(ast.walk(method.args))["self"]
+                or any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                                         ast.JoinedStr, ast.Global, ast.Nonlocal))
+                       or isinstance(node, ast.Name) and node.id == "self" for node in nodes)):
+            return
+        uses = {node for node in nodes if isinstance(node, ast.Name) and node.id == receiver.arg}
+        if not any(isinstance(self.parents[use], ast.Attribute)
+                   and isinstance(self.parents[use].ctx, ast.Store) for use in uses):
+            return
+        if any(isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+               and call.func.attr == "__init__"
+               and any(option.arg in {receiver.arg, None} for option in call.keywords)
+               for call in self.parents):
+            return
+        start, end = self.source.span(receiver)
+        spelling = receiver.arg.encode("utf-8")
+        if self.source.data[start:end].partition(b":")[0].rstrip() != spelling:
+            return
+        self.source.edit(start, start + len(spelling), "self")
+        for use in uses:
+            self.source.edit(*self.source.span(use), "self")
+        self.warn(receiver, "Codon がインスタンス属性の型を推論できるよう、__init__ の第1引数を self に変更しました")
+
+    def visit_ClassDef(self, node):
+        if not (node.decorator_list or node.bases or node.keywords or DYNAMIC_LOOKUP & self.loaded_names):
+            for method in node.body:
+                if isinstance(method, ast.FunctionDef) and method.name == "__init__":
+                    self.normalize_constructor_receiver(method)
+        self.generic_visit(node)
+
+    def visit_Expr(self, node):
+        if self.removable_warning(node):
+            self.replace(node, "pass")
+            self.note_setting(node, "warnings.warn")
+            return
+        self.generic_visit(node)
 
     def drop_unused_defaultdict(self, node):
         if self.parents[node] is not self.tree or len(node.targets) != 1:
@@ -585,15 +677,21 @@ class Converter(ast.NodeVisitor):
             return True
         return False
 
+    def is_iterator(self, node):
+        if isinstance(node, ast.GeneratorExp):
+            return True
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or self.bindings["*"]:
+            return False
+        name = node.func.id
+        return name in self.iterator_functions or (name in ITERATOR_BUILTINS and not self.bindings[name])
+
     def visit_Assign(self, node):
         if self.drop_unused_defaultdict(node):
             return
         value = node.value
         if (len(node.targets) == 1 and isinstance(node.targets[0], (ast.List, ast.Tuple))
                 and not any(isinstance(item, ast.Starred) for item in node.targets[0].elts)
-                and (isinstance(value, ast.GeneratorExp) or isinstance(value, ast.Call)
-                     and isinstance(value.func, ast.Name) and value.func.id in ITERATOR_BUILTINS
-                     and not self.bindings[value.func.id] and not self.bindings["*"])):
+                and self.is_iterator(value)):
             start, end = self.source.span(value)
             helper = self.shim("unpack")
             self.source.edit(start, start, f"{helper}(")
@@ -630,6 +728,9 @@ class Converter(ast.NodeVisitor):
 
     def visit_Call(self, node):
         func = node.func
+        if (isinstance(func, ast.Name) and func.id in {"exit", "quit"}
+                and not self.bindings[func.id] and not self.bindings["*"]):
+            self.source.edit(*self.source.span(func), self.shim("exit"))
         if (isinstance(func, ast.Name) and func.id == "print" and not self.bindings["print"]
                 and not self.bindings["*"] and len(node.args) == 1 and isinstance(node.args[0], ast.Starred)
                 and all(option.arg in {"sep", "end", "file", "flush"} for option in node.keywords)):
@@ -687,9 +788,18 @@ class Converter(ast.NodeVisitor):
 
     def convert(self):
         self.collect_paths()
+        for function in self.plain_functions:
+            if self.is_iterator(single_return_expression(function)):
+                self.iterator_functions.add(function.name)
         self.prepare_memoization()
         self.relax_string_annotations()
         self.visit(self.tree)
+        for node in self.tree.body:
+            if (isinstance(node, ast.ClassDef) and node.name == "int"
+                    and any(isinstance(decorator, ast.Name) and decorator.id == "extend"
+                            for decorator in node.decorator_list)):
+                self.int_methods.difference_update(method.name for method in node.body
+                                                   if isinstance(method, ast.FunctionDef))
         if self.shims or self.int_methods:
             first = self.tree.body[0]
             if ast.get_docstring(self.tree, clean=False) is not None:
@@ -708,13 +818,24 @@ def convert_source(source, filename="<input>"):
     """Return the Codon source and diagnostics located in the original source."""
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     tree = ast.parse(source, filename=filename)
-    return Converter(source, tree).convert()
+    converted, diagnostics = Converter(source, tree).convert()
+    after_shebang = source.partition("\n")[2] if source.startswith("#!") else source
+    if after_shebang.startswith(CONVERSION_HEADER):
+        return converted, diagnostics
+
+    original_lines = source.removesuffix("\n").split("\n") if source else []
+    comments = "".join(f"# {line}\n" if line else "#\n" for line in original_lines)
+    header = f"{CONVERSION_HEADER}{comments}\n"
+    if converted.startswith("#!"):
+        shebang, _, body = converted.partition("\n")
+        return f"{shebang}\n{header}{body}", diagnostics
+    return header + converted, diagnostics
 
 
-def decode_source(data):
+def decode_source(data, *, keep_cookie=False):
     encoding, _ = tokenize.detect_encoding(BytesIO(data).readline)
     source = data.decode(encoding)
-    if encoding not in {"utf-8", "utf-8-sig"}:
+    if not keep_cookie and encoding not in {"utf-8", "utf-8-sig"}:
         lines = source.split("\n", 2)
         for i in range(min(2, len(lines))):
             lines[i] = re.sub(r"^([ \t\f]*#.*?coding[:=][ \t]*)[-\w.]+", r"\g<1>utf-8", lines[i])
@@ -735,6 +856,8 @@ def write_output(path, data):
 
 
 def run_command(command, cwd, timeout, label, data=None):
+    import subprocess
+
     result = subprocess.run(command, cwd=cwd, input=data if data is not None else b"",
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if result.returncode:
@@ -783,6 +906,8 @@ def verify(args, original, converted):
 
 
 def main(argv=None):
+    import subprocess
+
     parser = argparse.ArgumentParser(description="競技プログラミングの PyPy コードを Codon 向けに変換します")
     parser.add_argument("source", metavar="SOURCE", help="元の Python ファイル。- で標準入力")
     parser.add_argument("-o", "--output", type=Path, help="変換先。省略時は標準出力")
@@ -810,7 +935,7 @@ def main(argv=None):
                 raise ValueError("入力ファイルと同じファイルには出力できません")
             original = path.read_bytes()
             label = args.source
-        converted, diagnostics = convert_source(decode_source(original), label)
+        converted, diagnostics = convert_source(decode_source(original, keep_cookie=True), label)
         for warning in diagnostics:
             print(f"{label}:{warning.line}: 警告: {warning.message}", file=sys.stderr)
         data = converted.encode("utf-8")

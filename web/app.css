@@ -101,6 +101,15 @@ h1 {
 
 .workspace { padding-block: 33px 45px; }
 
+.site-footer {
+  padding-bottom: 24px;
+  font: 12px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.site-footer a { color: var(--muted); text-underline-offset: 3px; }
+.site-footer a:hover, .site-footer a:focus-visible { color: var(--accent); }
+
 .toolbar {
   justify-content: space-between;
   gap: 12px;

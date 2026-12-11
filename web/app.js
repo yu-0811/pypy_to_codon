@@ -11,6 +11,7 @@ print(isqrt(n))
 `;
 
 const byId = (id) => document.getElementById(id);
+const browserOnly = document.documentElement.dataset.mode === "pages";
 const source = byId("source");
 const output = byId("output");
 const filePicker = byId("file-picker");
@@ -21,6 +22,9 @@ const diagnosticsList = byId("diagnostics-list");
 
 let revision = 0;
 let sourceName = "main.py";
+let worker;
+let workerRequestId = 0;
+const pendingRequests = new Map();
 
 if (navigator.platform.startsWith("Mac")) {
   byId("shortcut").textContent = "⌘ ↵";
@@ -99,7 +103,9 @@ function sourceChanged() {
   revision += 1;
   updateSource();
   showOutput("");
-  showDiagnostics("idle", "変換時の警告と Codon のコンパイル結果を表示します。");
+  showDiagnostics("idle", browserOnly
+    ? "変換をブラウザ内で行い、変換時の警告を表示します。"
+    : "変換時の警告と Codon のコンパイル結果を表示します。");
   setBusy("idle");
 }
 
@@ -129,17 +135,67 @@ async function request(path, body) {
   return result;
 }
 
+function workerForConversion() {
+  if (worker) return worker;
+  const current = new Worker(new URL("./pages-worker.js", document.baseURI), { type: "module" });
+  current.addEventListener("message", ({ data }) => {
+    const request = pendingRequests.get(data.id);
+    if (!request) return;
+    pendingRequests.delete(data.id);
+    if (data.error) {
+      const error = new Error(data.error.message);
+      error.line = data.error.line;
+      request.reject(error);
+    } else {
+      request.resolve(data.result);
+    }
+  });
+  current.addEventListener("error", () => {
+    const error = new Error("ブラウザ内の変換処理を起動できませんでした。");
+    for (const request of pendingRequests.values()) request.reject(error);
+    pendingRequests.clear();
+    current.terminate();
+    worker = undefined;
+  });
+  worker = current;
+  return worker;
+}
+
+async function requestInBrowser(action, data) {
+  const size = typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.size;
+  if (size > 1024 * 1024) throw new Error("入力は 1 MiB 以下にしてください。");
+  const payload = action === "open" ? await data.arrayBuffer() : data;
+  const current = workerForConversion();
+  const id = ++workerRequestId;
+  const transfer = action === "open" ? [payload] : [];
+  return new Promise((resolve, reject) => {
+    pendingRequests.set(id, { resolve, reject });
+    try {
+      current.postMessage({ id, action, payload }, transfer);
+    } catch (error) {
+      pendingRequests.delete(id);
+      reject(error);
+    }
+  });
+}
+
 async function convert() {
   if (convertButton.disabled) return;
 
   const current = ++revision;
   setBusy("converting");
   showOutput("");
-  showDiagnostics("busy", "変換したコードを Codon でコンパイルしています…");
+  showDiagnostics("busy", browserOnly ? "ブラウザ内で変換しています…" : "変換したコードを Codon でコンパイルしています…");
   try {
-    const result = await request("/api/convert?check=1", source.value);
+    const result = browserOnly
+      ? await requestInBrowser("convert", source.value)
+      : await request("/api/convert?check=1", source.value);
     if (current !== revision) return;
     showOutput(result.source);
+    if (browserOnly) {
+      showDiagnostics(result.diagnostics.length ? "warning" : "success", "変換しました。", result.diagnostics);
+      return;
+    }
     const items = [...result.diagnostics, ...result.build.diagnostics.map((item) => ({...item, generated: true}))];
     const buildStates = {
       passed: [items.length ? "warning" : "success", "Codon のコンパイルに成功しました。"],
@@ -179,7 +235,7 @@ filePicker.addEventListener("change", async () => {
   setBusy("opening");
   showDiagnostics("busy", "ファイルを読み込んでいます…");
   try {
-    const result = await request("/api/open", file);
+    const result = browserOnly ? await requestInBrowser("open", file) : await request("/api/open", file);
     if (current === revision) {
       loadSource(result.source, file.name);
       source.focus();

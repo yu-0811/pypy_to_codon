@@ -56,6 +56,8 @@ class EditorHTTPTest(unittest.TestCase):
         result = json.loads(body)
         self.assertEqual(status, 200)
         self.assertEqual(result["source"], convert_source(source)[0])
+        self.assertTrue(result["source"].startswith("# Converted by https://github.com/yu-0811/pypy_to_codon\n"))
+        self.assertIn("# import sys\n# print(int(sys.stdin.buffer.readline()))\n", result["source"])
         self.assertEqual(result["diagnostics"][0]["line"], 2)
 
     def test_reports_syntax_error_with_original_line(self):
@@ -88,7 +90,7 @@ class EditorHTTPTest(unittest.TestCase):
             status, _, body = self.request("POST", "/api/convert?check=1", b"print(42)\n")
         self.assertEqual(status, 200)
         result = json.loads(body)
-        self.assertEqual(result["source"], "print(42)\n")
+        self.assertEqual(result["source"], convert_source("print(42)\n")[0])
         self.assertEqual(result["build"]["status"], "unavailable")
 
     def test_rejects_cross_origin_build_request(self):

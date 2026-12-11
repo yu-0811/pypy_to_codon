@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PyPy → Codon</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-content">
+      <div class="identity">
+        <span class="terminal-mark" aria-hidden="true">&gt;_</span>
+        <h1>PyPy <span class="title-arrow">→</span> Codon</h1>
+      </div>
+      <span class="target"><span class="target-dot" aria-hidden="true"></span>Codon 0.19.3</span>
+    </div>
+  </header>
+
+  <main class="shell workspace">
+    <div class="toolbar">
+      <div class="toolbar-actions">
+        <input id="file-picker" type="file" accept=".py,.txt,text/plain,text/x-python" hidden>
+        <button id="open-file" class="button secondary" type="button">ファイルを開く</button>
+        <button id="load-sample" class="button quiet" type="button">サンプルを読み込む</button>
+      </div>
+      <button id="convert" class="button primary" type="button" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>
+        <span id="convert-label">変換する</span>
+        <kbd id="shortcut" aria-hidden="true">Ctrl ↵</kbd>
+      </button>
+    </div>
+
+    <div class="editors">
+      <section class="card editor" aria-labelledby="source-heading">
+        <header class="editor-header">
+          <h2 id="source-heading"><span class="language-dot pypy-dot" aria-hidden="true"></span>PyPy 入力</h2>
+          <span class="file-name" id="source-file">main.py</span>
+        </header>
+        <div class="editor-body">
+          <div class="gutter" aria-hidden="true"><pre id="source-lines">1</pre></div>
+          <textarea id="source" aria-labelledby="source-heading" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off" placeholder="PyPy コードを貼り付け"></textarea>
+        </div>
+        <footer class="editor-footer"><span id="source-count">0 行</span></footer>
+      </section>
+
+      <section class="card editor output-editor" aria-labelledby="output-heading">
+        <header class="editor-header">
+          <h2 id="output-heading"><span class="language-dot codon-dot" aria-hidden="true"></span>Codon 出力</h2>
+          <div class="editor-actions">
+            <button id="copy" class="button compact" type="button" disabled>コピー</button>
+            <button id="save" class="button compact" type="button" disabled>保存</button>
+          </div>
+        </header>
+        <div class="editor-body">
+          <div class="gutter" aria-hidden="true"><pre id="output-lines">1</pre></div>
+          <textarea id="output" aria-labelledby="output-heading" spellcheck="false" wrap="off" readonly placeholder="変換結果を表示"></textarea>
+        </div>
+        <footer class="editor-footer">
+          <span id="output-count">0 行</span>
+          <span id="output-notice" role="status"></span>
+        </footer>
+      </section>
+    </div>
+
+    <section class="card diagnostics" aria-labelledby="diagnostics-heading">
+      <div class="diagnostics-header">
+        <h2 id="diagnostics-heading">診断</h2>
+        <span id="diagnostics-count" class="diagnostics-count" hidden></span>
+      </div>
+      <div id="diagnostics-status" class="diagnostics-status" role="status">変換時の警告と Codon のコンパイル結果を表示します。</div>
+      <ul id="diagnostics-list" class="diagnostics-list" hidden></ul>
+    </section>
+  </main>
+</body>
+</html>

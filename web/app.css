@@ -99,7 +99,19 @@ h1 {
 .target-dot, .codon-dot { background: var(--accent); }
 .pypy-dot { background: #87aaff; }
 
-.workspace { padding-block: 33px 45px; }
+.workspace { padding-block: 22px 45px; }
+
+.workspace-note {
+  margin-bottom: 18px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.workspace-note p { margin: 0; }
+.workspace-note p + p { margin-top: 4px; }
+.workspace-note a { color: var(--text); text-underline-offset: 3px; }
+.workspace-note a:hover, .workspace-note a:focus-visible { color: var(--accent); }
 
 .site-footer {
   padding-bottom: 24px;

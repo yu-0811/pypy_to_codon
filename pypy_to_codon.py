@@ -146,8 +146,37 @@ def {name}(iterable, count):
         raise ValueError("not enough values to unpack")
     return items
 ''',
+    "join_values": '''
+def {name}(separator: str, values):
+    if isinstance(values, list[str]):
+        return separator.join(values)
+    if isinstance(values, list[int]):
+        from internal.types.strbuf import strbuf
+        output = strbuf()
+        # A signed 64-bit integer needs at most 19 digits and a sign.
+        digits = __array__[byte](20)
+        for i, value in enumerate(values):
+            if i:
+                output.append(separator)
+            if value == -9223372036854775807 - 1:
+                output.append(str(value))
+                continue
+            x = abs(value)
+            pos = 19
+            while x >= 10:
+                digits[pos] = byte(48 + x % 10)
+                pos -= 1
+                x //= 10
+            digits[pos] = byte(48 + x)
+            if value < 0:
+                pos -= 1
+                digits[pos] = byte(45)
+            output.append(str(digits.ptr + pos, 20 - pos))
+        return str(output)
+    return separator.join(str(value) for value in values)
+''',
     "print_iterable": '''
-def {name}(values, sep=None, end=None, file=None, flush=False):
+def {name}(join_values, values, sep=None, end=None, file=None, flush=False):
     separator = " " if sep is None else sep
     ending = "\\n" if end is None else end
     if isinstance(values, Tuple):
@@ -156,7 +185,11 @@ def {name}(values, sep=None, end=None, file=None, flush=False):
         else:
             print(*values, sep=separator, end=ending, file=file, flush=flush)
         return
-    text = separator.join(str(value) for value in list(values))
+    if isinstance(values, list[int]) or isinstance(values, list[str]):
+        text = join_values(separator, values)
+    else:
+        # Exhaust iterators before formatting, as in Python's argument expansion.
+        text = join_values(separator, list(values))
     if file is None:
         print(text, end=ending, flush=flush)
     else:
@@ -1445,22 +1478,25 @@ class Converter(ast.NodeVisitor):
             if not (args.posonlyargs or args.args or args.kwonlyargs or args.vararg or args.kwarg):
                 return single_return_expression(function)
 
-    def integer_input_line(self, read):
-        # A plain input helper may trim whitespace already ignored by split().
+    def integer_input_line(self, read, *, split=True):
         line = self.no_arg_return(read) or read
+        suffix = ""
         if (isinstance(line, ast.Call) and isinstance(line.func, ast.Attribute)
                 and line.func.attr in {"strip", "rstrip"} and not line.args and not line.keywords):
+            # split() ignores whitespace. A direct int() may quote the text in an error.
+            if not split:
+                suffix = f".{line.func.attr}()"
             line = line.func.value
         if not isinstance(line, ast.Call) or line.args or line.keywords:
             return None
-        if called(line, "input") and not self.bindings["input"]:
+        if split and called(line, "input") and not self.bindings["input"]:
             return "input()"
         reader = self.reader_aliases.get(line.func, line.func)
         # File._iter yields a view of the getline buffer. Only an immediate
         # parse is safe because the next read can overwrite that buffer.
         if (isinstance(reader, ast.Attribute) and reader.attr == "readline"
                 and self.safe_path(reader) in READERS and not self.bindings["next"]):
-            return f'next({self.reader_stream(reader)}._iter(), "")'
+            return f'next({self.reader_stream(reader)}._iter(), ""){suffix}'
 
     def convert_integer_input(self, expression, mapped, count=-1):
         # Only fuse eager reads. Standalone map objects must keep their lazy evaluation.
@@ -1598,8 +1634,37 @@ class Converter(ast.NodeVisitor):
                     return
         self.generic_visit(node)
 
+    def convert_join(self, node):
+        separator = node.func.value
+        if (not isinstance(separator, ast.Constant) or not isinstance(separator.value, str)
+                or len(node.args) != 1 or node.keywords
+                or any(self.bindings[name] for name in ("map", "str", "*"))):
+            return False
+        mapped = node.args[0]
+        if (not called(mapped, "map") or len(mapped.args) != 2 or mapped.keywords
+                or not named(mapped.args[0], "str") or isinstance(mapped.args[1], ast.Starred)):
+            return False
+        values = mapped.args[1]
+        start, end = self.source.span(node)
+        left, right = self.source.span(values)
+        if self.source.comments_in(start, left) or self.source.comments_in(right, end):
+            return False
+        self.source.edit(start, left, f"{self.shim('join_values')}({self.source.segment(separator)}, ")
+        self.source.edit(right, end, ")")
+        self.visit(values)
+        return True
+
     def visit_Call(self, node):
         func = node.func
+        if (named(func, "int") and not self.bindings["int"] and not self.bindings["*"]
+                and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Call)
+                and not self.source.comments_in(*self.source.span(node.args[0]))):
+            line = self.integer_input_line(node.args[0], split=False)
+            if line is not None:
+                self.source.edit(*self.source.span(node.args[0]), line)
+                return
+        if isinstance(func, ast.Attribute) and func.attr == "join" and self.convert_join(node):
+            return
         if (named(func, "tuple") and len(node.args) == 1 and not node.keywords
                 and not any(self.bindings[n] for n in ("tuple", "list", "dict", "*"))):
             keys = node.args[0]
@@ -1621,7 +1686,7 @@ class Converter(ast.NodeVisitor):
             start, end = self.source.span(func)
             star, _ = self.source.span(node.args[0])
             self.source.edit(start, end, self.shim("print_iterable"))
-            self.source.edit(star, star + 1, "")
+            self.source.edit(star, star + 1, f"{self.shim('join_values')}, ")
             values = node.args[0].value
             if (isinstance(values, (ast.ListComp, ast.GeneratorExp)) and isinstance(values.elt, ast.IfExp)
                     and len(values.generators) == 1 and not self.bindings["str"] and not self.bindings["range"]):

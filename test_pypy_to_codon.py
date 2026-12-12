@@ -279,6 +279,31 @@ for x, y in rows: print(x, y)
                 self.assertIn("a, b = _p2c_unpack(ms(), 2)", body)
                 self.assertNotIn("_p2c_input_ints", body)
 
+    def test_single_integer_reads_keep_trimming_and_skip_ambiguous_calls(self):
+        source = '''import sys
+def read(): return sys.stdin.readline().rstrip()
+a = int(read())
+b = int(sys.stdin.readline())
+c = int(read(), 16)
+d = int(input("prompt"))
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn('a = int(next(sys.stdin._iter(), "").rstrip())', body)
+        self.assertIn('b = int(next(sys.stdin._iter(), ""))', body)
+        self.assertIn('c = int(read(), 16)', body)
+        self.assertIn('d = int(input("prompt"))', body)
+
+    def test_join_requires_builtin_map_str_and_literal_separator(self):
+        expression = 'print(",".join(map(str, xs)))\n'
+        body = converted_body(convert_source(expression + 'print(*xs)\n')[0])
+        self.assertIn('print(_p2c_join_values(",", xs))', body)
+        self.assertEqual(body.count("def _p2c_join_values("), 1)
+        for source in ("map = f\n" + expression, "str = f\n" + expression,
+                       "obj.join(map(str, xs))\n", '" ".join(map(str, *args))\n',
+                       '" ".join(map(  # keep\n    str, xs))\n'):
+            with self.subTest(source=source):
+                self.assertEqual(converted_body(convert_source(source)[0]), source)
+
     def test_constructor_and_buffer_edits_compose_with_modulo(self):
         source = '''import sys
 mod = 998244353
@@ -451,6 +476,29 @@ for _ in range(3):
 '''
         data = (b"7 invalid\n+123\n  -9223372036854775808\t9223372036854775807 \r\n"
                 b"0 00000000000000000001\n4 5 6\n1\n2 3 4\n5 -")
+        result = self.run_cli(source, data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_integer_and_string_output_with_single_line_reads(self):
+        source = '''import sys
+def input(): return sys.stdin.readline().rstrip()
+def ii(): return int(input())
+values = [ii() for _ in range(ii())]
+print(*values, sep=" | ", end="!", file=sys.stdout, flush=True)
+print("".join(map(str, values)))
+print(*values[:0])
+print(",".join(map(str, values[:0])))
+print(*["a", "", "b"], sep=None, end=None)
+print(*[True, False], sep="-")
+print("/".join(map(str, (x for x in values))))
+try:
+    print(ii())
+except ValueError:
+    print("invalid")
+print(ii())
+'''
+        data = (b"9\n0\n+9\n10\n -100 \r\n99999999\n100000000\n9223372036854775807\n"
+                b"-9223372036854775807\n-9223372036854775808\n1 2\n42")
         result = self.run_cli(source, data)
         self.assertEqual(result.returncode, 0, result.stderr)
 

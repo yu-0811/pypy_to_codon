@@ -59,6 +59,10 @@
         </div>
         <footer class="editor-footer">
           <span id="output-count">0 行</span>
+          <div id="line-lookup" hidden>
+            <label>出力 <input id="output-line" type="number" min="1" placeholder="行番号" aria-label="出力の行番号"> 行目</label>
+            <button type="button" class="diagnostic-location" id="jump-source" disabled>入力行へ</button>
+          </div>
           <span id="output-notice" role="status"></span>
         </footer>
       </section>

@@ -19,7 +19,7 @@ import sys
 import tokenize
 
 sys.path.insert(0, "/converter")
-from pypy_to_codon import convert_source, decode_source
+from pypy_to_codon import convert_with_locations, decode_source
 
 def convert_request(action, text):
     try:
@@ -28,8 +28,9 @@ def convert_request(action, text):
                 source = decode_source(stream.read())
             source = source.replace("\\r\\n", "\\n").replace("\\r", "\\n")
             return json.dumps({"result": {"source": source}})
-        source, diagnostics = convert_source(text)
-        return json.dumps({"result": {"source": source, "diagnostics": [asdict(item) for item in diagnostics]}})
+        conversion = convert_with_locations(text)
+        return json.dumps({"result": {"source": conversion.source, "line_map": conversion.line_map,
+                                      "diagnostics": [asdict(item) for item in conversion.diagnostics]}})
     except SyntaxError as error:
         return json.dumps({"error": {"message": error.msg, "line": error.lineno}})
     except tokenize.TokenError as error:

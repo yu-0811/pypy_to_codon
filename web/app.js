@@ -19,8 +19,11 @@ const convertButton = byId("convert");
 const copyButton = byId("copy");
 const saveButton = byId("save");
 const diagnosticsList = byId("diagnostics-list");
+const outputLine = byId("output-line");
+const jumpSource = byId("jump-source");
 
 let revision = 0;
+let lineMap = [];
 let sourceName = "main.py";
 let worker;
 let workerRequestId = 0;
@@ -35,9 +38,22 @@ function editorView(field, lines, count) {
     lines.style.transform = `translateY(${-field.scrollTop}px)`;
   }
 
-  function update() {
+  function update(errorLines = new Set()) {
     const number = field.value ? field.value.split("\n").length : 0;
-    lines.textContent = Array.from({ length: Math.max(1, number) }, (_, i) => i + 1).join("\n");
+    const numbers = Array.from({ length: Math.max(1, number) }, (_, i) => i + 1);
+    lines.replaceChildren();
+    let start = 0;
+    for (const line of [...errorLines].sort((a, b) => a - b)) {
+      if (line > number) break;
+      const mark = document.createElement("span");
+      mark.className = "error-line";
+      mark.textContent = line;
+      if (line > start + 1) lines.append(numbers.slice(start, line - 1).join("\n") + "\n");
+      lines.append(mark);
+      if (line < number) lines.append("\n");
+      start = line;
+    }
+    lines.append(numbers.slice(start).join("\n"));
     count.textContent = `${number} 行`;
     syncScroll();
   }
@@ -49,15 +65,37 @@ function editorView(field, lines, count) {
 const updateSource = editorView(source, byId("source-lines"), byId("source-count"));
 const updateOutput = editorView(output, byId("output-lines"), byId("output-count"));
 
-function showOutput(text) {
+function showOutput(text, locations = []) {
+  lineMap = locations;
+  byId("line-lookup").hidden = !locations.length;
+  outputLine.value = "";
+  outputLine.max = String(locations.length);
+  updateLocation();
   output.value = text;
   output.scrollTop = 0;
   output.scrollLeft = 0;
-  updateOutput();
   copyButton.disabled = !text;
   saveButton.disabled = !text;
   byId("output-notice").textContent = "";
 }
+
+function updateLocation() {
+  const line = lineMap[outputLine.valueAsNumber - 1];
+  jumpSource.disabled = !line;
+  jumpSource.textContent = line ? `入力 ${line} 行目へ` : outputLine.value ? "対応する入力行なし" : "入力行へ";
+}
+
+outputLine.addEventListener("input", updateLocation);
+jumpSource.addEventListener("click", () => selectLine(source, lineMap[outputLine.valueAsNumber - 1]));
+outputLine.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) jumpSource.click();
+});
+function syncOutputLine() {
+  outputLine.value = output.value.slice(0, output.selectionStart).split("\n").length;
+  updateLocation();
+}
+output.addEventListener("click", syncOutputLine);
+output.addEventListener("keyup", syncOutputLine);
 
 function selectLine(field, number) {
   const lines = field.value.split("\n");
@@ -65,6 +103,7 @@ function selectLine(field, number) {
   const start = lines.slice(0, index).reduce((offset, line) => offset + line.length + 1, 0);
   field.focus();
   field.setSelectionRange(start, start + lines[index].length);
+  if (field === output) syncOutputLine();
   const lineHeight = Number.parseFloat(getComputedStyle(field).lineHeight);
   field.scrollTop = Math.max(0, index * lineHeight - field.clientHeight / 3);
 }
@@ -77,21 +116,39 @@ function showDiagnostics(state, status, items = []) {
   count.textContent = labels[state] ?? `警告 ${items.length} 件`;
   count.hidden = items.length === 0;
   diagnosticsList.hidden = items.length === 0;
-  diagnosticsList.replaceChildren(...items.map(({ line, message, generated }) => {
+  const inputErrors = new Set();
+  const outputErrors = new Set();
+  diagnosticsList.replaceChildren(...items.map(({ line, message, generated, source_line, source_text, warning }) => {
     const row = document.createElement("li");
-    if (Number.isInteger(line) && line > 0) {
+    const isError = state === "error" && !warning;
+    if (isError) row.className = "diagnostic-error";
+    const locations = document.createElement("div");
+    locations.className = "diagnostic-locations";
+    function addLocation(field, number) {
+      if (!Number.isInteger(number) || number <= 0) return;
+      if (isError) (field === output ? outputErrors : inputErrors).add(number);
       const location = document.createElement("button");
       location.type = "button";
       location.className = "diagnostic-location";
-      location.textContent = `${generated ? "出力 " : "入力 "}${line} 行目`;
-      location.addEventListener("click", () => selectLine(generated ? output : source, line));
-      row.append(location);
+      location.textContent = `${field === output ? "出力 " : "入力 "}${number} 行目`;
+      location.addEventListener("click", () => selectLine(field, number));
+      locations.append(location);
     }
+    addLocation(source, generated ? source_line : line);
+    if (generated) addLocation(output, line);
+    if (locations.childElementCount) row.append(locations);
     const content = document.createElement("span");
     content.textContent = message;
+    if (source_text) {
+      const snippet = document.createElement("code");
+      snippet.textContent = source_text.trim();
+      content.append(snippet);
+    }
     row.append(content);
     return row;
   }));
+  updateSource(inputErrors);
+  updateOutput(outputErrors);
 }
 
 function setBusy(state) {
@@ -101,7 +158,6 @@ function setBusy(state) {
 
 function sourceChanged() {
   revision += 1;
-  updateSource();
   showOutput("");
   showDiagnostics("idle", browserOnly
     ? "変換をブラウザ内で行い、変換時の警告を表示します。"
@@ -191,12 +247,17 @@ async function convert() {
       ? await requestInBrowser("convert", source.value)
       : await request("/api/convert?check=1", source.value);
     if (current !== revision) return;
-    showOutput(result.source);
+    showOutput(result.source, result.line_map);
     if (browserOnly) {
       showDiagnostics(result.diagnostics.length ? "warning" : "success", "変換しました。", result.diagnostics);
       return;
     }
-    const items = [...result.diagnostics, ...result.build.diagnostics.map((item) => ({...item, generated: true}))];
+    const items = [
+      ...result.diagnostics.map((item) => ({ ...item, warning: true })),
+      ...result.build.diagnostics.map((item) => ({
+        ...item, generated: true, warning: /^(warning|note):/i.test(item.message),
+      })),
+    ];
     const buildStates = {
       passed: [items.length ? "warning" : "success", "Codon のコンパイルに成功しました。"],
       failed: ["error", "Codon のコンパイルに失敗しました。"],

@@ -13,7 +13,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import tokenize
 
-from pypy_to_codon import codon_build_command, convert_source, decode_source
+from pypy_to_codon import codon_build_command, convert_with_locations, decode_source
 
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
@@ -24,16 +24,14 @@ ASSETS = {
 }
 MAX_SOURCE_BYTES = 1024 * 1024
 BUILD_TIMEOUT = 30
-ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
-GENERATED_LOCATION = re.compile(r"(?:^|[\s/\\])converted\.py:(\d+)(?:\s+\([^)]*\)|:\d+)?\s*:\s*(.+)")
 
 
-def build_source(source):
+def build_source(conversion):
     try:
         with TemporaryDirectory(prefix="pypy-to-codon-web-") as directory:
             workspace = Path(directory)
             generated = workspace / "converted.py"
-            generated.write_bytes(source.encode("utf-8"))
+            generated.write_bytes(conversion.source.encode("utf-8"))
             executable = workspace / ("submission.exe" if os.name == "nt" else "submission")
             result = subprocess.run(
                 codon_build_command("codon", generated, executable),
@@ -46,16 +44,8 @@ def build_source(source):
     except OSError as error:
         return {"status": "unavailable", "diagnostics": [{"message": f"Codon を起動できませんでした。{error}"}]}
 
-    diagnostics = []
-    log = ANSI_ESCAPE.sub("", (result.stderr + result.stdout).decode("utf-8", errors="replace"))
-    for row in log.splitlines():
-        if not row.strip():
-            continue
-        location = GENERATED_LOCATION.search(row)
-        if location:
-            diagnostics.append({"line": int(location[1]), "message": location[2]})
-        else:
-            diagnostics.append({"message": row.strip()})
+    log = (result.stderr + result.stdout).decode("utf-8", errors="replace")
+    diagnostics = [item for _, item in conversion.build_diagnostics(log, generated.name)]
     if result.returncode and not diagnostics:
         diagnostics.append({"message": f"Codon が終了コード {result.returncode} を返しました。"})
     return {"status": "failed" if result.returncode else "passed", "diagnostics": diagnostics}
@@ -116,13 +106,14 @@ class EditorHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, {"source": source})
                 return
             source = data.decode("utf-8-sig")
-            converted, diagnostics = convert_source(source)
+            conversion = convert_with_locations(source)
             payload = {
-                "source": converted,
-                "diagnostics": [asdict(item) for item in diagnostics],
+                "source": conversion.source,
+                "line_map": conversion.line_map,
+                "diagnostics": [asdict(item) for item in conversion.diagnostics],
             }
             if check:
-                payload["build"] = build_source(converted)
+                payload["build"] = build_source(conversion)
             self.send_json(HTTPStatus.OK, payload)
         except SyntaxError as error:
             self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {

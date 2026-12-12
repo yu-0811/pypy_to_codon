@@ -267,6 +267,7 @@ textarea::selection { background: #325774; }
 
 .editor-footer {
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   min-height: 37px;
   padding-inline: 15px;
@@ -276,6 +277,17 @@ textarea::selection { background: #325774; }
 }
 
 #output-notice { color: var(--accent); }
+#output-notice:empty { display: none; }
+#output-line {
+  width: 6em;
+  padding: 3px 5px;
+  font: inherit;
+  color: var(--text);
+  background: var(--editor);
+  border: 1px solid #586778;
+  border-radius: 5px;
+}
+#jump-source:disabled { cursor: default; opacity: .65; }
 
 .diagnostics { margin-top: 16px; padding: 15px 16px; }
 .diagnostics-header { gap: 10px; }
@@ -307,6 +319,14 @@ textarea::selection { background: #325774; }
 }
 
 .diagnostics-list li + li { border-top: 1px solid var(--line); }
+.diagnostic-locations { display: flex; gap: 5px; flex-wrap: wrap; }
+.diagnostics-list code {
+  display: block;
+  margin-top: 4px;
+  color: var(--accent);
+  font: 13px var(--mono);
+  white-space: pre-wrap;
+}
 
 .diagnostic-location {
   flex: 0 0 auto;
@@ -322,7 +342,22 @@ textarea::selection { background: #325774; }
 
 .diagnostic-location:hover { color: var(--text); background: #263445; }
 
+.diagnostic-error .diagnostic-location, .gutter .error-line {
+  background: #572329;
+  color: #ffb8b8;
+  border-color: #d9616a;
+}
+.diagnostic-error .diagnostic-location:hover { background: #80333c; color: #fff; }
+.diagnostic-error code { color: var(--error); }
+.gutter .error-line {
+  display: inline-block;
+  min-width: 100%;
+  border-radius: 4px;
+  box-shadow: inset 3px 0 #ef6670;
+}
+
 @media (max-width: 740px) {
+  .diagnostics-list li { flex-direction: column; gap: 5px; }
   .editors { grid-template-columns: minmax(0, 1fr); }
   .workspace { padding-block: 22px 32px; }
   .editor-body { height: clamp(245px, 40vh, 410px); }

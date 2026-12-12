@@ -59,6 +59,7 @@ class EditorHTTPTest(unittest.TestCase):
         self.assertTrue(result["source"].startswith("# Converted by https://github.com/yu-0811/pypy_to_codon\n"))
         self.assertIn("# import sys\n# print(int(sys.stdin.buffer.readline()))\n", result["source"])
         self.assertEqual(result["diagnostics"][0]["line"], 2)
+        self.assertEqual(result["line_map"][-2], 2)
 
     def test_reports_syntax_error_with_original_line(self):
         status, _, body = self.request("POST", "/api/convert", b"# note\nif True print(3)\n")
@@ -84,6 +85,9 @@ class EditorHTTPTest(unittest.TestCase):
         error = result["build"]["diagnostics"][0]
         self.assertIn("unknown_name", error["message"])
         self.assertEqual(result["source"].splitlines()[error["line"] - 1], "print(unknown_name)")
+        self.assertEqual(error["source_line"], 3)
+        self.assertEqual(error["source_text"], "print(unknown_name)")
+        self.assertEqual(result["line_map"][error["line"] - 1], 3)
 
     def test_preserves_conversion_if_compiler_is_unavailable(self):
         with patch("web_ui.subprocess.run", side_effect=FileNotFoundError):

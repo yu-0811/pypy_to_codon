@@ -6,7 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from pypy_to_codon import convert_source
+from pypy_to_codon import convert_source, convert_with_locations
 
 
 CLI = Path(__file__).with_name("pypy_to_codon.py")
@@ -17,6 +17,42 @@ def converted_body(code):
 
 
 class ConversionTest(unittest.TestCase):
+    def test_line_map_tracks_imports_helpers_and_memoization(self):
+        source = '''#!/usr/bin/env python3
+# コメント
+from math import (
+    isqrt,
+)
+from functools import cache
+@cache
+def f(n):
+    return isqrt(n)
+print(unknown_name)
+'''.replace("\n", "\r\n")
+        result = convert_with_locations(source)
+        lines = result.source.split("\n")
+        self.assertEqual(len(lines), len(result.line_map))
+        self.assertEqual(result.line_map[0], 1)
+        self.assertIsNone(result.line_map[lines.index("# print(unknown_name)")])
+        self.assertIsNone(result.line_map[lines.index("def _p2c_isqrt(n: int) -> int:")])
+        self.assertEqual(result.line_map[lines.index("isqrt = _p2c_isqrt")], 3)
+        self.assertEqual(result.line_map[lines.index("    return _p2c_result")], 9)
+        self.assertEqual(result.line_map[lines.index("print(unknown_name)")], 10)
+
+    def test_build_locations_only_map_the_generated_file_and_user_lines(self):
+        result = convert_with_locations("print(1)\nprint(1)")
+        last = len(result.line_map)
+        log = (f"builtin.codon:{last} (2): error: builtin\n"
+               f"otherconverted.py:{last}: error: other\n"
+               "converted.py:1: error: header\n"
+               "converted.py:999: error: outside\n"
+               f"├─ /tmp/converted.py:{last-1} (1-4): error: first\n"
+               f"╰─ converted.py:{last}:2: error: second")
+        items = [item for _, item in result.build_diagnostics(log, "converted.py")]
+        self.assertEqual([item.get("source_line") for item in items], [None, None, None, None, 1, 2])
+        self.assertEqual(items[-1]["source_text"], "print(1)")
+        self.assertEqual(items[-1]["message"], "error: second")
+
     def test_includes_the_original_source_as_comments_after_the_shebang(self):
         source = '#!/usr/bin/env pypy3\r\n# 見出し\r\n\r\nprint("こんにちは")'
         converted, warnings = convert_source(source)
@@ -114,6 +150,49 @@ limit(1000000)
                 converted, warnings = convert_source(source)
                 self.assertEqual((converted_body(converted), warnings), (source, []))
 
+    def test_tracks_list_arguments_in_the_callers_scope(self):
+        source = '''def first(s: str): return s[0]
+def solve():
+    xs = [10, 20]
+    xs = first(xs)
+    print(xs)
+'''
+        self.assertIn("def first(s):", convert_source(source)[0])
+        changed = source.replace("xs = first(xs)", 'xs = "abc"\n    xs = first(xs)')
+        self.assertEqual(converted_body(convert_source(changed)[0]), changed)
+
+    def test_generic_class_preserves_runtime_type_references(self):
+        source = '''from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    def __init__(self, x: T):
+        self.x = x
+    def get(self) -> T:
+        return self.x
+'''
+        body = converted_body(convert_source(source)[0])
+        ast.parse(body)
+        self.assertNotIn("TypeVar", body)
+        self.assertIn("def __init__(self, x):", body)
+        for usage in ("print(T)", "box = Box[int](1)"):
+            original = source + usage + "\n"
+            self.assertEqual(converted_body(convert_source(original)[0]), original)
+
+    def test_comprehension_spacing_leaves_strings_and_comments_alone(self):
+        original = 's = "]for"  # ]for\nrows = [[s]for i in range(2)]\n'
+        converted, _ = convert_source(original)
+        self.assertEqual(converted_body(converted), original.replace("[s]for", "[s] for"))
+
+    def test_does_not_widen_a_product_used_after_overflow(self):
+        source = '''def compute(xs, limit):
+    x = 1
+    for a in xs:
+        x *= a
+        if x > limit: return x
+    return 0
+'''
+        self.assertEqual(converted_body(convert_source(source)[0]), source)
+
     def test_removes_literal_warning_calls_and_their_imports(self):
         source = '''from warnings import warn as report
 import math, warnings as w
@@ -180,6 +259,12 @@ print(data[0] % mod)
 
 @unittest.skipUnless(shutil.which("codon") and shutil.which("pypy3"), "requires Codon and PyPy")
 class VerificationTest(unittest.TestCase):
+    def test_cli_build_error_includes_original_location_and_code(self):
+        result = self.run_cli("import sys\ns = sys.stdin.readline()\nprint(missing_name)\n", b"")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("original.py:3: print(missing_name)", result.stderr)
+        self.assertIn("converted.py:", result.stderr)
+
     def run_cli(self, source, *samples):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -247,6 +332,42 @@ flags[::2] = bytes(2)
 print(*flags)
 '''
         result = self.run_cli(source, b"1 2\n-1 3\n3 5 7\n1010\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_large_constructor_modulus_and_running_product(self):
+        source = '''mod = 998244353
+class Hash:
+    def __init__(self, x, mod=(1 << 61) - 1):
+        self.mod = mod
+        self.x = x * x % mod
+    def get(self, y):
+        return (self.x - y * y) % self.mod
+def fits(values, limit):
+    product = 1
+    for factor in values:
+        product *= factor
+        if product > limit:
+            return False
+    return True
+x = 1 << 40
+print(Hash(x).get(x + 1), (x - 1) % mod)
+print(fits([x, x], 10**18), fits([2, 5], 10))
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_empty_integer_array_transpose_and_comparison_difference(self):
+        source = '''from array import array
+def columns(rows: list[list[int]]):
+    for col in list(zip(*rows)):
+        print(*col)
+rows = [array("i") for _ in range(2)]
+for i in range(2):
+    rows[i].append((i > 0) - (i < 1))
+columns(rows)
+print(*[i if i % 2 else "even" for i in range(4)])
+'''
+        result = self.run_cli(source, b"")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_integer_input_preserves_whitespace_errors_and_read_order(self):

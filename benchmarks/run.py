@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
+import tokenize
 from tempfile import TemporaryDirectory
 
 from benchmarks.boundaries import BOUNDARIES
+from pypy_to_codon import build_codon, convert_with_locations, decode_source
 
 
 ROOT = Path(__file__).resolve().parent
@@ -29,14 +30,15 @@ def check(task, original, cases, pypy, codon, work):
         temporary = Path(directory)
         converted = temporary / f"{task}.py"
         executable = temporary / "submission"
-        run([sys.executable, "-B", str(ROOT.parent / "pypy_to_codon.py"), str(original), "-o", str(converted)])
+        conversion = convert_with_locations(decode_source(original.read_bytes(), keep_cookie=True), str(original))
+        converted.write_bytes(conversion.source.encode("utf-8"))
         expected_outputs = []
         for number, (label, data, expected) in enumerate(cases, 1):
             actual = run([pypy, str(original)], data)
             if expected is not None and actual.split() != expected.split():
                 raise ValueError(f"{label} {number}: PyPy output {actual[:200]!r}, expected {expected[:200]!r}")
             expected_outputs.append(actual)
-        run([codon, "build", "--release", "--color=false", "-o", str(executable), str(converted)])
+        build_codon(codon, converted, executable, ROOT, 30, conversion, original)
         for number, ((label, data, _), expected) in enumerate(zip(cases, expected_outputs), 1):
             actual = run([str(executable)], data)
             if actual != expected:
@@ -61,20 +63,39 @@ def library_checker_tasks(directory):
     return tasks
 
 
+def yuuut_tasks():
+    directory = ROOT / "yuuut"
+    rows = json.loads((directory / "submissions.json").read_text(encoding="utf-8"))
+    inputs = json.loads((directory / "inputs.json").read_text(encoding="utf-8"))
+    tasks = {}
+    for row in rows:
+        if not row["language"].startswith("Python"):
+            continue
+        problem = row["problem_id"]
+        task = f"{problem}_{row['id']}"
+        source = directory / "solutions" / f"{task}.py"
+        if not inputs.get(problem):
+            raise ValueError(f"{source}: missing AtCoder samples for {problem}")
+        tasks[task] = source, [("sample", data.encode(), None) for data in inputs[problem]]
+    return tasks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tasks", nargs="*", help="task IDs to check, default is all tasks")
     parser.add_argument("-j", "--jobs", type=int, default=2, help="number of concurrent builds")
     parser.add_argument("--pypy", default="pypy3", help="PyPy executable")
     parser.add_argument("--codon", default="codon", help="Codon executable")
-    parser.add_argument("--library-checker", type=Path, metavar="DIR",
-                        help="check submissions in library-checker-submitcode using official example inputs")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--library-checker", type=Path, metavar="DIR",
+                       help="check submissions in library-checker-submitcode using official example inputs")
+    suite.add_argument("--yuuut", action="store_true", help="check YuuuT's AtCoder Python submissions")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    if args.library_checker:
+    if args.library_checker or args.yuuut:
         try:
-            submissions = library_checker_tasks(args.library_checker)
+            submissions = yuuut_tasks() if args.yuuut else library_checker_tasks(args.library_checker)
         except (ValueError, OSError) as error:
             parser.error(str(error))
     else:
@@ -95,7 +116,7 @@ def main():
         futures = {}
         for task in tasks:
             original, cases = submissions[task]
-            if not args.library_checker:
+            if not args.library_checker and not args.yuuut:
                 boundary_input, boundary_output = BOUNDARIES[task]()
                 cases.append(("boundary", boundary_input.encode(), boundary_output.encode()))
             futures[pool.submit(check, task, original, cases, pypy, codon, work)] = (task, len(cases))
@@ -103,7 +124,7 @@ def main():
             task, count = futures[future]
             try:
                 future.result()
-            except (OSError, ValueError, SyntaxError, subprocess.TimeoutExpired) as error:
+            except (OSError, ValueError, SyntaxError, tokenize.TokenError, subprocess.TimeoutExpired) as error:
                 print(f"FAIL {task}\n{error}", flush=True)
             else:
                 passed_tasks += 1

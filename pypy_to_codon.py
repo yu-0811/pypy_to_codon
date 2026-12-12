@@ -3,7 +3,7 @@
 
 import argparse
 import ast
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
 from io import BytesIO, StringIO
@@ -17,6 +17,14 @@ import tokenize
 
 
 SHIMS = {
+    "bounded_product": '''
+def {name}(a, b, limit):
+    if isinstance(a, int) and isinstance(b, int) and isinstance(limit, int):
+        product = Int[128](a) * Int[128](b)
+        return int(product), product > Int[128](limit)
+    product = a * b
+    return product, product > limit
+''',
     "remainder": '''
 def {name}(value, modulus: int) -> int:
     if modulus == 0:
@@ -284,6 +292,39 @@ class Diagnostic:
     message: str
 
 
+@dataclass
+class Conversion:
+    source: str
+    diagnostics: list[Diagnostic]
+    # Indexed by output line minus one. Synthetic lines have no input location.
+    line_map: list[int | None]
+    original_lines: list[str]
+
+    def build_diagnostics(self, log, filename):
+        location = re.compile(r"(?:^|[\s/\\])" + re.escape(filename)
+                              + r":(\d+)(?:\s+\([^)]*\)|:\d+)?\s*:\s*(.+)")
+        for row in re.sub(r"\x1b\[[0-9;]*m", "", log).splitlines():
+            if not row.strip():
+                continue
+            match = location.search(row)
+            item = {"message": row.strip()}
+            if match:
+                line = int(match[1])
+                item = {"line": line, "message": match[2]}
+                if 1 <= line <= len(self.line_map) and (original := self.line_map[line - 1]):
+                    item["source_line"] = original
+                    item["source_text"] = self.original_lines[original - 1]
+            yield row, item
+
+    def format_build_error(self, log, filename, label):
+        lines = []
+        for row, item in self.build_diagnostics(log, filename):
+            lines.append(row)
+            if "source_line" in item:
+                lines.append(f"  入力 {label}:{item['source_line']}: {item['source_text'].strip()}")
+        return "\n".join(lines)
+
+
 class Source:
     """Apply edits using the UTF-8 byte offsets reported by Python's AST."""
 
@@ -321,19 +362,36 @@ class Source:
         last = bisect_left(self.comments, (end, ""), lo=first)
         return [comment for _, comment in self.comments[first:last]]
 
-    def edit(self, start, end, replacement):
-        self.edits.append((start, end, replacement.encode("utf-8")))
+    def edit(self, start, end, replacement, *, generated=False):
+        self.edits.append((start, end, replacement.encode("utf-8"), generated))
 
     def render(self):
         parts = []
+        line_map = [None]
+
+        def append(data, offset, unchanged=False):
+            parts.append(data)
+            if not data:
+                return
+            first = bisect_right(self.offsets, offset) if offset is not None else None
+            # Use the first non-whitespace fragment on each output line.
+            # A replacement spanning several lines refers to the start of the edit.
+            for i, piece in enumerate(data.split(b"\n")):
+                if i:
+                    line_map.append(None)
+                if line_map[-1] is None and piece.strip():
+                    line_map[-1] = first + i if unchanged else first
+
         previous = 0
-        for start, end, replacement in sorted(self.edits):
+        for start, end, replacement, generated in sorted(self.edits):
             if start < previous:
-                raise ValueError("内部エラー: 変換範囲が重複しています")
-            parts.extend((self.data[previous:start], replacement))
+                line = bisect_right(self.offsets, start)
+                raise ValueError(f"入力 {line} 行目付近で変換範囲が重複しています")
+            append(self.data[previous:start], previous, unchanged=True)
+            append(replacement, None if generated else start)
             previous = end
-        parts.append(self.data[previous:])
-        return b"".join(parts).decode("utf-8")
+        append(self.data[previous:], previous, unchanged=True)
+        return b"".join(parts).decode("utf-8"), line_map
 
 
 def binding_name(node, alias):
@@ -376,6 +434,15 @@ def integer_value(node):
             if INT_MIN <= base <= INT_MAX:
                 return base ** min(exponent, 64 + exponent % 2)
     return None
+
+
+def modulus_value(node):
+    value = integer_value(node)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub) and integer_value(node.right) == 1:
+        power = integer_value(node.left)
+        if power is not None:
+            value = power - 1
+    return value if value is not None and 0 < value <= INT_MAX else None
 
 
 def function_body_nodes(statements):
@@ -507,6 +574,51 @@ class Converter(ast.NodeVisitor):
                 if path:
                     self.mutated_paths.add(path)
 
+    def erase_generic_class(self):
+        """Let Codon infer a single TypeVar used only in Generic[T] and method hints."""
+        if DYNAMIC_LOOKUP & self.loaded_names or any(isinstance(n, ast.Attribute)
+                and n.attr in {"__annotations__", "__orig_bases__"} for n in self.parents):
+            return
+        for declaration, cls in zip(self.tree.body, self.tree.body[1:]):
+            name = assignment_name(declaration)
+            if not (name and isinstance(declaration.value, ast.Call)
+                    and self.safe_path(declaration.value.func) == "typing.TypeVar"
+                    and not declaration.value.keywords and len(declaration.value.args) == 1
+                    and isinstance(declaration.value.args[0], ast.Constant) and declaration.value.args[0].value == name
+                    and isinstance(cls, ast.ClassDef) and not cls.decorator_list and not cls.keywords
+                    and len(cls.bases) == 1 and isinstance(cls.bases[0], ast.Subscript)
+                    and self.safe_path(cls.bases[0].value) == "typing.Generic" and named(cls.bases[0].slice, name)):
+                continue
+            base = cls.bases[0]
+            edits = [(*self.source.span(declaration), "pass"), (*self.source.span(base), "")]
+            erased = set(ast.walk(declaration)) | set(ast.walk(base))
+            for method in cls.body:
+                if not isinstance(method, ast.FunctionDef):
+                    continue
+                for param in method.args.posonlyargs + method.args.args + method.args.kwonlyargs:
+                    hint = param.annotation
+                    if hint and any(named(n, name) for n in ast.walk(hint)):
+                        start, end = self.source.span(param)
+                        edits.append((self.source.data.index(b":", start, end), end, ""))
+                        erased.update(ast.walk(hint))
+                hint = method.returns
+                if hint and any(named(n, name) for n in ast.walk(hint)):
+                    start, end = self.source.span(hint)
+                    edits.append((self.source.data.rindex(b"->", self.source.span(method)[0], start), end, ""))
+                    erased.update(ast.walk(hint))
+            # A later unrelated assignment may reuse the type variable's name.
+            rebound = next((n.lineno for n in self.tree.body if n.lineno > cls.end_lineno
+                            and assignment_name(n) == name), float("inf"))
+            if (any(ref not in erased and declaration.lineno <= ref.lineno <= rebound for ref in self.uses_of(name))
+                    or any(self.source.comments_in(a, b) for a, b, _ in edits)
+                    or any(isinstance(self.parents[r], ast.Subscript) for r in self.uses_of(cls.name))):
+                continue
+            for edit in edits:
+                self.source.edit(*edit)
+            self.skip.update(erased)
+            cls.bases.clear()
+            self.warn(cls, f"{cls.name} の型変数 {name} を含む注釈を外し、Codon の型推論を使います")
+
     def relax_string_annotations(self):
         if self.bindings["str"] or self.bindings["*"] or DYNAMIC_LOOKUP & self.loaded_names:
             return
@@ -522,13 +634,13 @@ class Converter(ast.NodeVisitor):
             return
 
         list_functions = set()
-        list_values = set()
+        list_arguments = set()
 
         def is_list(node):
             if isinstance(node, (ast.List, ast.ListComp)):
                 return True
             if isinstance(node, ast.Name):
-                return node.id in list_values
+                return node in list_arguments
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 return node.func.id in list_functions or (node.func.id == "list" and not self.bindings["list"])
             return False
@@ -536,11 +648,19 @@ class Converter(ast.NodeVisitor):
         for function in self.plain_functions:
             if is_list(single_return_expression(function)):
                 list_functions.add(function.name)
-        for node in self.tree.body:
-            if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                target, = node.targets
-                if isinstance(target, ast.Name) and self.bindings[target.id] == 1 and is_list(node.value):
-                    list_values.add(target.id)
+        # Track direct assignments within each scope. A call on the RHS still
+        # sees the previous binding in xs = compress(xs).
+        for scope in [self.tree, *self.plain_functions]:
+            lists = set()
+            for stmt in scope.body:
+                nodes = list(function_body_nodes([stmt]))
+                for call in nodes:
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in hinted:
+                        list_arguments.update(a for a in call.args if isinstance(a, ast.Name) and a.id in lists)
+                lists.difference_update(binding_counts(nodes))
+                name = assignment_name(stmt)
+                if name and is_list(stmt.value):
+                    lists.add(name)
 
         relaxed = set()
         for call in self.parents:
@@ -707,6 +827,10 @@ class Converter(ast.NodeVisitor):
         for alias in node.names:
             path = f"{node.module}.{alias.name}"
             name = binding_name(node, alias)
+            if node.module == "typing" and self.paths.get(name) == path:
+                references = set(self.uses_of(name))
+                if references and references <= self.skip:
+                    continue
             if path == "array.array" and self.paths.get(name) == path and self.convert_arrays(name):
                 self.warn(alias, "整数の array を list に変換しました。要素の範囲とメモリ使用量を確認してください")
                 continue
@@ -735,10 +859,16 @@ class Converter(ast.NodeVisitor):
             if isinstance(parent, ast.Subscript) and parent.slice is ref and named(parent.value, "list"):
                 edits.append((*self.source.span(ref), "list[int]"))
                 continue
-            if not (isinstance(parent, ast.Call) and parent.func is ref and len(parent.args) == 2
+            if not (isinstance(parent, ast.Call) and parent.func is ref and len(parent.args) in (1, 2)
                     and not parent.keywords and isinstance(parent.args[0], ast.Constant)
                     and parent.args[0].value in ("i", "I", "b", "B", "h", "H", "l", "L", "q", "Q")):
                 return False
+            if len(parent.args) == 1:
+                start, end = self.source.span(parent)
+                if self.bindings["int"] or self.source.comments_in(start, end):
+                    return False
+                edits.append((start, end, "list[int]()"))
+                continue
             start, end = self.source.span(ref)[0], self.source.span(parent.args[1])[0]
             if self.source.comments_in(start, end) or self.source.data[self.source.span(parent.args[0])[1]:end].strip() != b",":
                 return False
@@ -779,7 +909,7 @@ class Converter(ast.NodeVisitor):
                 start, end = self.source.span(param)
                 colon = self.source.data.index(b":", start, end)
                 if not self.source.comments_in(colon, end) and not any(
-                        colon <= pos < end for pos, _, _ in self.source.edits):
+                        colon <= pos < end for pos, *_ in self.source.edits):
                     self.source.edit(colon, end, "")
                     self.warn(param, "イテレータが渡される引数の list 注釈を取り除きました")
                 break
@@ -822,7 +952,7 @@ class Converter(ast.NodeVisitor):
             for item in returns:
                 if isinstance(item.value, (ast.Subscript, ast.Tuple)):
                     self.wrap(item.value, "Optional((", "))")
-        if (isinstance(node.returns, ast.Subscript) and named(node.returns.value, "list")
+        if (node.returns not in self.skip and isinstance(node.returns, ast.Subscript) and named(node.returns.value, "list")
                 and any(isinstance(r.value, ast.Constant) and r.value.value is None for r in returns)):
             self.wrap(node.returns, "Optional[", "]")
         if fallthrough:
@@ -835,6 +965,7 @@ class Converter(ast.NodeVisitor):
         nodes = list(function_body_nodes(statements))
         counts = binding_counts(nodes)
         assignments = {assignment_name(n): n.value for n in nodes if assignment_name(n)}
+        self.prepare_bounded_products(statements, counts)
         # Resolve function-local aliases only for calls after the binding in
         # the same scope, including loops but excluding nested functions.
         local_readers = {}
@@ -896,6 +1027,35 @@ class Converter(ast.NodeVisitor):
             if called(node, "tuple") and not self.bindings["tuple"] and len(node.args) == 1 and not node.keywords:
                 self.convert_fixed_tuple(node, nodes, assignments)
 
+    def prepare_bounded_products(self, statements, counts):
+        # A typical feasibility check exits immediately when a running product
+        # exceeds the bound. Test the wide product before narrowing to int.
+        if self.bindings["int"] or self.bindings["Int"]:
+            return
+        for init, loop in zip(statements, statements[1:]):
+            name = assignment_name(init)
+            if not (name and counts[name] == 2 and integer_value(init.value) == 1
+                    and isinstance(loop, ast.For) and len(loop.body) >= 2):
+                continue
+            mul, guard = loop.body[:2]
+            if not (isinstance(mul, ast.AugAssign) and named(mul.target, name)
+                    and isinstance(mul.op, ast.Mult) and isinstance(mul.value, ast.Name)
+                    and isinstance(guard, ast.If) and len(guard.body) == 1
+                    and isinstance(guard.body[0], ast.Return) and isinstance(guard.body[0].value, ast.Constant)
+                    and isinstance(guard.test, ast.Compare) and named(guard.test.left, name)
+                    and len(guard.test.ops) == 1 and isinstance(guard.test.ops[0], ast.Gt)
+                    and isinstance(guard.test.comparators[0], ast.Name)):
+                continue
+            limit = guard.test.comparators[0].id
+            if name == limit or any(self.source.comments_in(*self.source.span(n)) for n in (mul, guard.test)):
+                continue
+            exceeded = self.fresh_name("exceeded")
+            helper = self.shim("bounded_product")
+            self.replace(mul, f"{name}, {exceeded} = {helper}({name}, {mul.value.id}, {limit})")
+            self.replace(guard.test, exceeded)
+            self.skip.update((mul, guard.test))
+            self.warn(mul, "途中の積を 128 ビットで比較します。上限以下の積が int に収まることを確認してください")
+
     def convert_transpose(self, node, assignments):
         if node.keywords or len(node.args) != 1 or not isinstance(node.args[0], ast.Starred):
             return
@@ -910,14 +1070,49 @@ class Converter(ast.NodeVisitor):
                     or isinstance(rows.elt, (ast.List, ast.ListComp))))
         reduced = (called(consumer, "map") and len(consumer.args) == 2 and not self.bindings["map"]
                    and any(named(consumer.args[0], f) and not self.bindings[f] for f in ("min", "max", "sum")))
-        if unpacked or reduced:
+        # Matrix multiplication commonly materializes the columns of a typed matrix.
+        matrix = False
+        if (called(consumer, "list") and not self.bindings["list"] and len(consumer.args) == 1
+                and arg.value.id not in assignments):
+            scope = self.parents[node]
+            while scope is not self.tree and not isinstance(scope, ast.FunctionDef):
+                scope = self.parents[scope]
+            if isinstance(scope, ast.FunctionDef):
+                for param in scope.args.args + scope.args.posonlyargs:
+                    hint = param.annotation
+                    if (param.arg == arg.value.id and isinstance(hint, ast.Subscript)
+                            and named(hint.value, "list") and isinstance(hint.slice, ast.Subscript)
+                            and named(hint.slice.value, "list")):
+                        matrix = True
+                        self.warn(node, "転置した行列の各列をタプルからリストに変換しました")
+        if unpacked or reduced or matrix:
             self.source.edit(*self.source.span(node.func), self.shim("transpose"))
             star = self.source.span(arg)[0]
             self.source.edit(star, star + 1, "")
 
     def prepare_dict_defaults(self, nodes, counts, assignments):
         list_maps = set()
+        dict_lists = set()
+        for name, value in assignments.items():
+            if (counts[name] == 1 and isinstance(value, ast.ListComp)
+                    and (isinstance(value.elt, ast.Dict) or isinstance(value.elt, ast.Call)
+                         and self.safe_path(value.elt.func) == "collections.defaultdict")):
+                dict_lists.add(name)
         for call in nodes:
+            # A dict view is false when empty. Codon returns a generator instead.
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr in {"values", "keys", "items"} and not call.args and not call.keywords
+                    and isinstance(call.func.value, ast.Subscript) and isinstance(call.func.value.value, ast.Name)
+                    and call.func.value.value.id in dict_lists and not self.bindings["len"]):
+                parent = self.parents[call]
+                if (isinstance(parent, ast.BoolOp) and parent.values[-1] is not call
+                        and isinstance(self.parents[parent], (ast.If, ast.While, ast.IfExp))
+                        and self.parents[parent].test is parent):
+                    end = self.source.span(call.func.value)[1]
+                    stop = self.source.span(call)[1]
+                    if self.source.data[end:stop].strip() == f".{call.func.attr}()".encode():
+                        self.wrap(call.func.value, "(len(", ") != 0)")
+                        self.source.edit(end, stop, "")
             if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                     and call.func.attr == "setdefault" and isinstance(call.func.value, ast.Name)
                     and len(call.args) == 2 and isinstance(call.args[1], ast.List)):
@@ -1094,6 +1289,7 @@ class Converter(ast.NodeVisitor):
         if not (node.decorator_list or node.bases or node.keywords or DYNAMIC_LOOKUP & self.loaded_names):
             for method in node.body:
                 if isinstance(method, ast.FunctionDef) and method.name == "__init__":
+                    self.collect_constructor_moduli(node, method)
                     self.specialize_tuple_keys(node, method)
                     if self.normalize_constructor_receiver(method) or method.args.args and method.args.args[0].arg == "self":
                         self.prepare_fields(node, method)
@@ -1354,6 +1550,15 @@ class Converter(ast.NodeVisitor):
 
     def visit_Call(self, node):
         func = node.func
+        if (named(func, "tuple") and len(node.args) == 1 and not node.keywords
+                and not any(self.bindings[n] for n in ("tuple", "list", "dict", "*"))):
+            keys = node.args[0]
+            if (isinstance(keys, ast.Call) and isinstance(keys.func, ast.Attribute)
+                    and named(keys.func.value, "dict") and keys.func.attr == "fromkeys"
+                    and len(keys.args) == 1 and not keys.keywords and not isinstance(keys.args[0], ast.Starred)):
+                self.replace(func, "list")
+                self.wrap(keys.args[0], "(", "), None")
+                self.warn(node, "dict.fromkeys のキーを可変長のリストで受け取ります")
         if (named(func, "list") and len(node.args) == 1 and not node.keywords
                 and self.convert_integer_input(node, node.args[0])):
             return
@@ -1367,6 +1572,16 @@ class Converter(ast.NodeVisitor):
             star, _ = self.source.span(node.args[0])
             self.source.edit(start, end, self.shim("print_iterable"))
             self.source.edit(star, star + 1, "")
+            values = node.args[0].value
+            if (isinstance(values, (ast.ListComp, ast.GeneratorExp)) and isinstance(values.elt, ast.IfExp)
+                    and len(values.generators) == 1 and not self.bindings["str"] and not self.bindings["range"]):
+                gen = values.generators[0]
+                a, b = values.elt.body, values.elt.orelse
+                if isinstance(a, ast.Constant):
+                    a, b = b, a
+                if (called(gen.iter, "range") and isinstance(gen.target, ast.Name) and named(a, gen.target.id)
+                        and isinstance(b, ast.Constant) and isinstance(b.value, str)):
+                    self.wrap(a, "str(")
         if (isinstance(func, ast.Attribute) and func.attr == "decode"
                 and self.from_binary_read(func.value) and not node.keywords
                 and (not node.args or (len(node.args) == 1 and isinstance(node.args[0], ast.Constant)
@@ -1447,6 +1662,10 @@ class Converter(ast.NodeVisitor):
 
     def visit_BinOp(self, node):
         self.check_integer(node)
+        if (isinstance(node.op, ast.Sub) and isinstance(node.left, ast.Compare)
+                and isinstance(node.right, ast.Compare) and not self.bindings["int"] and not self.bindings["*"]):
+            self.wrap(node.left, "int(")
+            self.wrap(node.right, "int(")
         if isinstance(node.op, ast.Mod) and self.convert_modulo(node):
             return
         if (isinstance(self.parents[node], ast.Compare) and isinstance(node.op, ast.LShift)
@@ -1470,17 +1689,18 @@ class Converter(ast.NodeVisitor):
         square = (isinstance(left, ast.BinOp) and isinstance(left.op, ast.Mult)
                   and isinstance(left.left, ast.Name) and named(left.right, left.left.id)
                   and (left.left.id, modulus) in self.modular_powers)
-        if not square and modulus not in self.moduli:
+        bound = self.local_moduli.get(right, self.moduli.get(modulus))
+        if not square and bound is None:
             return False
         start, end = self.source.span(node)
-        if self.source.comments_in(start, end) or any(start <= pos < end for pos, _, _ in self.source.edits):
+        if self.source.comments_in(start, end) or any(start <= pos < end for pos, *_ in self.source.edits):
             return False
         # Even a small modulus can have a product of two unreduced sums.
         sums = (isinstance(left, ast.BinOp) and isinstance(left.op, ast.Mult)
                 and called(left.left, "sum") and called(left.right, "sum") and not self.bindings["sum"]
                 and all(len(call.args) == 1 and isinstance(call.args[0], ast.Subscript) and not call.keywords
                         for call in (left.left, left.right)))
-        if not square and not sums and self.moduli[modulus] <= 3037000499:
+        if not square and not sums and bound <= 3037000499:
             if not self.bindings["divmod"] and (isinstance(left, ast.Name) or any(
                     isinstance(item, ast.Sub) for item in ast.walk(left))):
                 return self.replace(node, f"divmod({self.source.segment(left)}, {self.source.segment(right)})[1]")
@@ -1499,8 +1719,26 @@ class Converter(ast.NodeVisitor):
 
         return self.replace(node, f"{self.shim('remainder')}({widened(left)}, {self.source.segment(right)})")
 
+    def collect_constructor_moduli(self, cls, init):
+        # Only override the global modulus for the parameter and fields initialized from it.
+        params = init.args.posonlyargs + init.args.args
+        for param, default in zip(reversed(params), reversed(init.args.defaults)):
+            value = modulus_value(default)
+            if param.arg.lower() != "mod" or value is None:
+                continue
+            fields = {t.attr for stmt in init.body if isinstance(stmt, ast.Assign) and named(stmt.value, param.arg)
+                      for t in stmt.targets if isinstance(t, ast.Attribute) and named(t.value, params[0].arg)}
+            for method in cls.body:
+                if not isinstance(method, ast.FunctionDef) or not method.args.args:
+                    continue
+                for expr in function_body_nodes(method.body):
+                    if (method is init and named(expr, param.arg) or isinstance(expr, ast.Attribute)
+                            and expr.attr in fields and named(expr.value, method.args.args[0].arg)):
+                        self.local_moduli[expr] = value
+
     def collect_moduli(self):
         self.moduli = {}
+        self.local_moduli = {}
         self.modular_powers = set()
         for node in self.parents:
             name = assignment_name(node)
@@ -1512,12 +1750,8 @@ class Converter(ast.NodeVisitor):
                 self.modular_powers.add((name, value.args[2].id))
             if name.lower() != "mod" or self.parents[node] is not self.tree:
                 continue
-            modulus = integer_value(value)
-            if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Sub) and integer_value(value.right) == 1:
-                power = integer_value(value.left)
-                if power is not None:
-                    modulus = power - 1
-            if modulus is not None and 0 < modulus <= INT_MAX:
+            modulus = modulus_value(value)
+            if modulus is not None:
                 self.moduli[name] = modulus
 
     def prepare_class_aliases(self):
@@ -1538,6 +1772,7 @@ class Converter(ast.NodeVisitor):
 
     def convert(self):
         self.collect_paths()
+        self.erase_generic_class()
         self.collect_moduli()
         self.prepare_class_aliases()
         self.math_imported = False
@@ -1576,26 +1811,53 @@ class Converter(ast.NodeVisitor):
                 methods = "".join(INT_METHODS[name] for name in sorted(self.int_methods))
                 helpers.append(f"@extend\nclass int:{methods}".rstrip())
             padding = "\n\n" if first.col_offset else ""
-            self.source.edit(start, start, padding + "\n\n\n".join(helpers) + "\n\n\n")
-        return self.source.render(), sorted(self.diagnostics)
+            self.source.edit(start, start, padding + "\n\n\n".join(helpers) + "\n\n\n", generated=True)
+        converted, line_map = self.source.render()
+        return Conversion(converted, sorted(self.diagnostics), line_map, self.source.lines)
+
+
+def space_comprehensions(source):
+    # Codon requires whitespace before 'for' even after a closing bracket.
+    if not re.search(r"[]})]for\b", source):
+        return source
+    lines = source.split("\n")
+    for token in reversed(list(tokenize.generate_tokens(StringIO(source).readline))):
+        row, col = token.start
+        if token.type == tokenize.NAME and token.string == "for" and col and token.line[col - 1] in "]})":
+            line = lines[row - 1]
+            lines[row - 1] = line[:col] + " " + line[col:]
+    return "\n".join(lines)
 
 
 def convert_source(source, filename="<input>"):
     """Return the Codon source and diagnostics located in the original source."""
+    result = convert_with_locations(source, filename)
+    return result.source, result.diagnostics
+
+
+def convert_with_locations(source, filename="<input>"):
+    """Convert source and retain input locations for Codon diagnostics."""
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     tree = ast.parse(source, filename=filename)
-    converted, diagnostics = Converter(source, tree).convert()
+    result = Converter(source, tree).convert()
+    result.source = space_comprehensions(result.source)
     after_shebang = source.partition("\n")[2] if source.startswith("#!") else source
     if after_shebang.startswith(CONVERSION_HEADER):
-        return converted, diagnostics
+        return result
 
     original_lines = source.removesuffix("\n").split("\n") if source else []
     comments = "".join(f"# {line}\n" if line else "#\n" for line in original_lines)
     header = f"{CONVERSION_HEADER}{comments}\n"
-    if converted.startswith("#!"):
-        shebang, _, body = converted.partition("\n")
-        return f"{shebang}\n{header}{body}", diagnostics
-    return header + converted, diagnostics
+    if result.source.startswith("#!"):
+        shebang, newline, body = result.source.partition("\n")
+        result.source = f"{shebang}\n{header}{body}"
+        if not newline:
+            result.line_map.append(None)
+        result.line_map[1:1] = [None] * header.count("\n")
+    else:
+        result.source = header + result.source
+        result.line_map[:0] = [None] * header.count("\n")
+    return result
 
 
 def decode_source(data, *, keep_cookie=False):
@@ -1638,11 +1900,18 @@ def codon_build_command(codon, source, executable):
     return [codon, "build", "--release", "--color=false", "-o", str(executable), str(source)]
 
 
-def verify(args, original, converted):
+def build_codon(codon, generated, executable, cwd, timeout, conversion, label):
+    try:
+        run_command(codon_build_command(codon, generated, executable), cwd, timeout, "Codon のコンパイル")
+    except ValueError as error:
+        raise ValueError(conversion.format_build_error(str(error), generated.name, label)) from error
+
+
+def verify(args, original, conversion):
     with TemporaryDirectory(prefix="pypy-to-codon-") as directory:
         workspace = Path(directory)
         generated = workspace / "converted.py"
-        generated.write_bytes(converted)
+        generated.write_bytes(conversion.source.encode("utf-8"))
         executable = workspace / ("submission.exe" if os.name == "nt" else "submission")
         if args.source == "-":
             original_path = workspace / "original.py"
@@ -1651,7 +1920,8 @@ def verify(args, original, converted):
         else:
             original_path = Path(args.source).absolute()
             cwd = original_path.parent
-        run_command(codon_build_command(args.codon, generated, executable), cwd, args.timeout, "Codon のコンパイル")
+        build_codon(args.codon, generated, executable, cwd, args.timeout, conversion,
+                    "<stdin>" if args.source == "-" else args.source)
         print("Codon のコンパイル成功", file=sys.stderr)
         matched = True
         for case in args.test_input:
@@ -1701,16 +1971,16 @@ def main(argv=None):
                 raise ValueError("入力ファイルと同じファイルには出力できません")
             original = path.read_bytes()
             label = args.source
-        converted, diagnostics = convert_source(decode_source(original, keep_cookie=True), label)
-        for warning in diagnostics:
+        conversion = convert_with_locations(decode_source(original, keep_cookie=True), label)
+        for warning in conversion.diagnostics:
             print(f"{label}:{warning.line}: 警告: {warning.message}", file=sys.stderr)
-        data = converted.encode("utf-8")
+        data = conversion.source.encode("utf-8")
         if args.output is None:
             sys.stdout.buffer.write(data)
         else:
             write_output(args.output, data)
         if args.check or args.test_input:
-            return 0 if verify(args, original, data) else 1
+            return 0 if verify(args, original, conversion) else 1
     except SyntaxError as error:
         print(f"{error.filename or args.source}:{error.lineno or 1}: {error.msg}", file=sys.stderr)
         return 1

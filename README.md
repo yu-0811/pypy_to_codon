@@ -10,13 +10,15 @@
 python3 web_ui.py
 ```
 
-ブラウザで [http://127.0.0.1:8000/](http://127.0.0.1:8000/) を開きます。コードを貼り付けるか、ファイルを開いて「変換する」を押すと、変換後のコードを Codon でリリースビルドします。診断の行番号を選ぶと、変換時の警告や Python の構文エラーなら入力側、Codon のコンパイルエラーなら出力側の該当行に移動します。変換結果はクリップボードにコピーするか `.py` ファイルとして保存できます。
+ブラウザで [http://127.0.0.1:8000/](http://127.0.0.1:8000/) を開きます。コードを貼り付けるか、ファイルを開いて「変換する」を押すと、変換後のコードを Codon でリリースビルドします。変換結果はクリップボードにコピーするか `.py` ファイルとして保存できます。
+
+Codon のコンパイルエラーには、出力行に対応する元の Python の行番号とコードも表示します。診断の「入力」「出力」ボタンでそれぞれの該当行に移動できます。複数行をまとめて書き換えた場合は書き換え開始行が目安です。変換時に追加した補助関数や外部ライブラリなど、対応する入力行がない場合は元の行番号を表示しません。
 
 コンパイル確認には `PATH` 上の `codon` が必要です。ポートは `--port 8080` のように変更できます。サンプル入力での実行と出力比較には CLI の `--test-input` を使えます。
 
 ## GitHub Pages
 
-公開版は Pyodide を使い、変換・診断・コピー・保存をブラウザ内で行います。Codon のコンパイル確認にはローカルの Web UI または CLI を使えます。
+公開版は Pyodide を使い、変換・診断・コピー・保存をブラウザ内で行います。Codon のコンパイル確認にはローカルの Web UI または CLI を使えます。AtCoder などでコンパイルエラーが出た場合は、変換結果の下に出力行番号を入力するか、出力欄の該当行をクリックすると、対応する入力行に移動するボタンが表示されます。
 
 リポジトリの **Settings → Pages → Source** で **GitHub Actions** を選ぶと、`main` に Web UI や変換処理の変更をプッシュしたときに `Deploy GitHub Pages` が公開します。[GitHub Pages の公開設定](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
@@ -32,6 +34,8 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 ```
 
 `-o` を省略すると変換結果が標準出力に出ます。入力ファイルに `-` を指定するとソースを標準入力から読みます。`--test-input` は変換後のソースを一度リリースビルドし、各入力で PyPy と Codon の標準出力をバイト単位で比較します。警告や検証結果は標準エラー出力に出ます。ビルド失敗や出力の不一致時は終了コード `1` を返します。`-o` に出力したソースは検証が失敗した場合も編集できます。
+
+`--check`、`--test-input`、ベンチマークでは、Codon のコンパイルエラーの下に、対応する入力位置とコードを `入力 main.py:24: tmp /= 2` の形式で表示します。
 
 ## 自動変換する箇所
 
@@ -50,6 +54,9 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 - 固定個数の引数を取り、値を返すトップレベルの関数で使う `@functools.cache` と `@functools.lru_cache(maxsize=None)` を、辞書でメモ化する形に変換します。
 - 参照されないトップレベルの `defaultdict(list)` 初期化を取り除きます。使用しているものは、Codon がキーやリスト要素の型を推論できるように使い方や型注釈を確認してください。
 - トップレベルの関数の `str` 引数にリストを渡す呼び出しがあり、リストであることを代入や単純な入力関数の戻り値から確認できる場合は、その注釈を取り除きます。
+- 単一の `TypeVar` が直後のクラスの `Generic[T]` とメソッドの型注釈にだけ使われる場合、該当する注釈を外して Codon の型推論を使います。
+- `list[list[int]]` などの引数を `list(zip(*rows))` で転置する場合、各列をリストで返します。`tuple(dict.fromkeys(...))` もリストに変換するため、辞書のキーにするなどタプルが必要な場合は調整してください。
+- コンストラクタの `mod` の既定値と、それを保存した属性も積の剰余の変換に使います。積を 1 で初期化し、ループ先頭で乗算して上限を超えたらすぐ定数を返す形では、整数の積を 128 ビットで比較します。上限以下の積は 64 ビットに収まる必要があります。
 
 ## 手動で確認する箇所
 
@@ -85,3 +92,22 @@ python3 -m benchmarks.run abc275_d abc305_e
 ```
 
 独立に作成した21問の Python 解答を変換し、Codon 0.19.3 のリリースビルドで実行します。AtCoder の公式サンプル56件と、各問題の制約や境界を確認する追加ケース21件があります。まず PyPy の出力を期待値と照合し、次に Codon の標準出力を PyPy の標準出力とバイト単位で比較します。[ABC275 D](https://atcoder.jp/contests/abc275/tasks/abc275_d)、[ABC305 E](https://atcoder.jp/contests/abc305/tasks/abc305_e)、[ABC370 D](https://atcoder.jp/contests/abc370/tasks/abc370_d)
+
+### YuuuT の AC 提出100件
+
+```sh
+python3 -m benchmarks.run --yuuut -j 4
+python3 -m benchmarks.run --yuuut abc484_d_81392732
+```
+
+2026年12月12日に [AtCoder Problems API](https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions?user=YuuuT&from_second=1782864000) から取得した [提出一覧](benchmarks/yuuut/submissions.json) の先頭100件は、全言語の直近の AC です。Python 70件、C++ 30件だったため、さらに Python の AC を30件さかのぼって収録しました。変換対象は Python の直近100件（PyPy 99件、CPython 1件）です。同じ問題への別提出も提出 ID ごとに検証します。
+
+[提出コード](benchmarks/yuuut/solutions) は本人がブラウザで取得した本文です。API の `length` は提出時の値で、保存した本文のバイト数と異なる場合があります。33コンテストの問題一覧から取得した [公式入力例](benchmarks/yuuut/inputs.json) は92問209件で、各提出に適用すると計228ケースです。実行時の通信はありません。各入力で元のコードを PyPy で実行し、変換後の Codon の標準出力とバイト単位で比較します。
+
+Codon 0.19.3 では自動変換で96件・219ケースの出力が一致しました。以下の4件はビルドに失敗します。これらも集計に含めるため、全件実行では `FAIL` が表示され終了コードは 1 になります。
+
+| 提出 | ビルドに失敗する原因 |
+| --- | --- |
+| [ABC487 B](https://atcoder.jp/contests/abc487/submissions/81271380) | 除算で変数の型が整数から浮動小数点数に変わる |
+| [ABC483 C](https://atcoder.jp/contests/abc483/submissions/80725586) | 同じ辞書に異なるクラスを格納している |
+| [ABC481 F](https://atcoder.jp/contests/abc481/submissions/80390605)・[別実装](https://atcoder.jp/contests/abc481/submissions/80390616) | 空の初期値からヒープの要素型やタプルの長さを推論できない |

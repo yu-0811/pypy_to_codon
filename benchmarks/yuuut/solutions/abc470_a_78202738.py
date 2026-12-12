@@ -1,0 +1,1 @@
+print(*[i if i%3 else "Fizz" for i in range(1,int(input())+1)])

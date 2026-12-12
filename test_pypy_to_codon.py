@@ -225,7 +225,9 @@ for a, b in rows: print(a)
 for a, b, c in rows: print(c)
 '''
         converted, warnings = convert_source(source)
-        self.assertEqual((converted_body(converted), warnings), (source, []))
+        # Loop output can be optimized independently of array and row inference.
+        self.assertTrue(converted_body(converted).endswith(source.replace("print(", "_p2c_print_value(")))
+        self.assertEqual(warnings, [])
 
     def test_only_fuses_eager_integer_reads_from_known_streams(self):
         source = '''import sys
@@ -303,6 +305,56 @@ d = int(input("prompt"))
                        '" ".join(map(  # keep\n    str, xs))\n'):
             with self.subTest(source=source):
                 self.assertEqual(converted_body(convert_source(source)[0]), source)
+
+    def test_only_defers_formatting_for_write_only_output_lists(self):
+        source = '''ans = []
+for i in range(5):
+    ans.append(str(i))
+print(",".join(ans) if ans else "")
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("ans.append(_p2c_output_item(i))", body)
+        self.assertIn('_p2c_join_values(",", ans)', body)
+        for extra in ("print(ans[0])", "alias = ans", "ans.append('end')", "ans.append(str(42))"):
+            with self.subTest(extra=extra):
+                changed = source.replace('print(","', extra + '\nprint(","')
+                self.assertNotIn("_p2c_output_item", converted_body(convert_source(changed)[0]))
+
+    def test_sequences_preserve_comments_and_shadowed_builtins(self):
+        for source in (
+            "range = f\nxs = list(range(3))\n",
+            "xs = [0, 1] * 4\nys = [[]] * 4\n",
+            "xs = [0,  # init\n] * 4\n",
+            "xs = [0] * (n  # count\n)\n",
+            "xs = [i for i in range(n) if i % 2]\n",
+            "xs = [[] for _ in range(n)]\n",
+            "sum = f\nprint(sum(xs[:]))\n",
+            "print(sum(xs[start():stop()]))\n",
+            "set = f\nx = set(map(int, input().split()))\n",
+            "x = sorted(map(int, input().split()), key=abs)\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(converted_body(convert_source(source)[0]), source)
+
+    def test_sum_slice_requires_a_known_list(self):
+        for value in ("[1, 2, 3]", "[0] + list(range(3))", "[0] * 3"):
+            body = converted_body(convert_source(f"xs = {value}\nprint(sum(xs[1::2]))\n")[0])
+            self.assertIn("_p2c_sum_slice(xs, slice(1, None, 2))", body)
+        for value in ("(1, 2, 3)", "get_values()"):
+            source = f"xs = {value}\nprint(sum(xs[1::2]))\n"
+            self.assertEqual(converted_body(convert_source(source)[0]), source)
+
+    def test_compact_flags_require_boolean_access(self):
+        source = r'''flags = bytearray(b"\1") * 9
+flags[2::2] = bytes(4)
+print([i for i in range(9) if flags[i]])
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("flags = [True] * 9", body)
+        self.assertIn("_p2c_clear_slice(4, flags, slice(2, None, 2))", body)
+        for use in ("print(flags[0])", "flags[0] = 2", "alias = flags"):
+            with self.subTest(use=use):
+                self.assertIn("flags = [1] * 9", converted_body(convert_source(source + use)[0]))
 
     def test_constructor_and_buffer_edits_compose_with_modulo(self):
         source = '''import sys
@@ -414,6 +466,18 @@ def fits(values, limit):
 x = 1 << 40
 print(Hash(x).get(x + 1), (x - 1) % mod)
 print(fits([x, x], 10**18), fits([2, 5], 10))
+class Field:
+    def __init__(self):
+        self.mod = mod
+    def sub(self, a, b):
+        return (a - b) % self.mod
+field = Field()
+for m in [mod, 17, -11, -1, 0]:
+    field.mod = m
+    try:
+        print(field.sub(1, 100))
+    except ZeroDivisionError:
+        print("zero")
 '''
         result = self.run_cli(source, b"")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -510,6 +574,95 @@ for m in (1, 3037000500, 3037000501):
     print(pow(1 - m, 2, m), pow(-9, 3, m), pow(-9, 0, m))
 '''
         result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_modular_arithmetic_signed_boundaries_and_inverse_errors(self):
+        source = '''low = -9223372036854775807 - 1
+high = 9223372036854775807
+mod = (1 << 61) - 1
+for a in [low, -mod, -17, 0, 1, high]:
+    for b in [low, -1, 0, 1, 16, 17, high]:
+        print((a * b + high) % mod, (low - a * b) % mod)
+        for m in [low, -high, -mod, -1, 0, 1, 998244353, 3037000501, 3037000502, mod, high]:
+            try:
+                print(pow(a, b, m))
+            except ValueError:
+                print("error")
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_input_moduli_and_constant_moduli_share_one_helper(self):
+        source = '''def ii(): return int(input())
+fixed = 998244353
+n = ii()
+for _ in range(n):
+    a, k, m = map(int, input().split())
+    print(pow(a, k, m), pow(a, k, n), pow(a, k, fixed))
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("_p2c_mod_pow(a, k, m, dynamic=True)", body)
+        self.assertIn("_p2c_mod_pow(a, k, n, dynamic=True)", body)
+        self.assertIn("_p2c_mod_pow(a, k, fixed)", body)
+        data = (b"5\n-1 17 1\n-123 18 12345\n-1000 16 251\n"
+                b"852 1023 1000000000\n9223372036854775807 9223372036854775807 3037000499\n")
+        result = self.run_cli(source, data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_repeated_lists_ranges_slices_and_flag_updates(self):
+        source = r'''def count(n):
+    print("size", n)
+    return n
+values = [-1] * count(6)
+values.append(5)
+print(values, [0] * -1, [False] * 0, [1.5] * 2)
+print([i for i in range(9, -4, -2)], [0 for i in range(count(3))])
+inner = [0]
+copies = [inner] * 2
+inner[0] = 42
+print(copies)
+triple = (1, 2, 3)
+floats = [2.0, 4.5, 6.0]
+print(sum(triple[:2]), sum(triple[::-1]), sum(floats[1:]))
+for step in [-3, 1, 4]:
+    xs = list(range(10, -8, step))
+    xs.append(9)
+    print(xs, sum(xs[::-1]), sum(xs[-50:5:2]), sum(xs[5:1:-2]))
+flags = bytearray(b"\1") * 9
+flags[2::2] = bytes(4)
+flags[-2::-3] = bytes(3)
+print([i for i in range(9) if flags[i]])
+buf = bytearray(b"\1") * 5
+buf[1:3] = bytes(4)
+print(*buf)
+for size in [-1, 2]:
+    try:
+        buf[::2] = bytes(size)
+    except ValueError:
+        print("invalid")
+print(*buf)
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_input_aggregates_and_loop_output(self):
+        source = '''from sys import stdin
+def ms(): return map(int, stdin.readline().split())
+print(sum(ms()), sum(ms()))
+print(sorted(set(ms())))
+print(sorted(ms(), reverse=True))
+print(min(ms()), max(ms()))
+print(*ms())
+ans = []
+for i in ms():
+    print(i)
+    ans.append(str(i))
+print("|".join(ans))
+print(*(x * 2 for x in range(8)), sep=".")
+'''
+        data = (b"\n-3 5 +42\n7 7 5 -2\n0 2 1 2\n-3 2\n4 5\n0 9 3\n"
+                b"0 -1 9223372036854775807 -9223372036854775808")
+        result = self.run_cli(source, data)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_mismatch_fails_with_generated_source_available(self):

@@ -16,7 +16,53 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 import tokenize
 
 
+# Both output helpers consume the view before the scratch array is reused.
+DECIMAL = '''
+    def decimal(value: int, digits):
+        if value == -9223372036854775807 - 1:
+            return str(value)
+        x = abs(value)
+        pos = 19
+        while x >= 10:
+            digits[pos] = byte(48 + x % 10)
+            pos -= 1
+            x //= 10
+        digits[pos] = byte(48 + x)
+        if value < 0:
+            pos -= 1
+            digits[pos] = byte(45)
+        return str(digits.ptr + pos, 20 - pos)
+'''
+
 SHIMS = {
+    "repeat": '''
+def {name}(item, count):
+    if isinstance(count, int) and (isinstance(item, int) or isinstance(item, bool) or isinstance(item, float)):
+        size = count if count > 0 else 0
+        items = Array[type(item)](size)
+        for i in range(size):
+            items[i] = item
+        return list[type(item)](items, size)
+    return [item] * count
+''',
+    "range_list": '''
+def {name}(r: range):
+    size = len(r)
+    items = Array[int](size)
+    for i in range(size):
+        items[i] = r.start + i * r.step
+    return list[int](items, size)
+''',
+    "sum_slice": '''
+def {name}(values, section):
+    if isinstance(values, list[int]):
+        total = 0
+        start, _, step, size = section.adjust_indices(len(values))
+        for i in range(size):
+            total += values[start + i * step]
+        return total
+    return sum(values[section])
+''',
     "bounded_product": '''
 def {name}(a, b, limit):
     if isinstance(a, int) and isinstance(b, int) and isinstance(limit, int):
@@ -25,10 +71,32 @@ def {name}(a, b, limit):
     product = a * b
     return product, product > limit
 ''',
+    "field_mod": '''
+def {name}(value, modulus, expected: Literal[int]):
+    if isinstance(value, int) and isinstance(modulus, int):
+        # A field can change, so specialize only when its current value matches.
+        if modulus == expected:
+            return divmod(value, expected)[1]
+        if modulus == 0:
+            raise ZeroDivisionError("integer modulo by zero")
+        if modulus == -1:
+            return 0
+        return divmod(value, modulus)[1]
+    return value % modulus
+''',
     "remainder": '''
 def {name}(value, modulus: int) -> int:
     if modulus == 0:
         raise ZeroDivisionError("integer modulo by zero")
+    if modulus == 2305843009213693951:
+        # 2**61 == 1 (mod 2**61-1). Keep the top six bits signed.
+        result = ((int(value) & modulus) + (int(value >> Int[128](61)) & modulus)
+                  + int(value >> Int[128](122)))
+        if result < 0:
+            return result + modulus
+        if result >= modulus:
+            result -= modulus
+        return result - modulus if result >= modulus else result
     result = int(Int[128](value) % Int[128](modulus))
     if result and (result < 0) != (modulus < 0):
         result += modulus
@@ -48,36 +116,85 @@ def {name}(rows):
             yield [row[column] for row in rows]
 ''',
     "mod_pow": '''
-def {name}(base: int, exp: int, mod: int) -> int:
+def {name}(base: int, exp: int, mod: int, dynamic: Literal[bool] = False) -> int:
     if mod == 0:
         raise ValueError("pow() 3rd argument cannot be 0")
     # The product of two reduced residues fits in a signed 64-bit integer.
-    if exp >= 0 and 0 < mod <= 3037000500:
+    # LLVM can eliminate division for a constant modulus. A variable odd
+    # modulus benefits from Montgomery multiplication even for small moduli.
+    if 0 <= exp and 0 < mod <= 3037000500 and (not dynamic or exp <= 16 or not (mod & 1)):
         result64 = pow(base, exp, mod)
         return result64 + mod if result64 < 0 else result64
-    m = abs(Int[128](mod))
-    a = (Int[128](base) % m + m) % m
-    power = Int[128](exp)
-    if power < Int[128](0):
-        r, t = m, Int[128](0)
-        u = Int[128](1)
-        while a != Int[128](0):
+    def inverse(a, m):
+        r, t, u = m, type(m)(0), type(m)(1)
+        while a != type(m)(0):
             q = r // a
             r, a = a, r - q * a
             t, u = u, t - q * u
-        if r != Int[128](1):
+        if r != type(m)(1):
             raise ValueError("base is not invertible for the given modulus")
-        a = (t + m) % m
-        power = -power
-    result = Int[128](1) % m
-    while power > Int[128](0):
-        if power & Int[128](1):
-            result = result * a % m
-        a = a * a % m
-        power >>= Int[128](1)
+        return t + m if t < type(m)(0) else t
+
+    def montgomery(x: int, y: int, m: int, inv: int):
+        # q is the signed low word. The difference is divisible by 2**64
+        # and its quotient lies in (-m, m) for 0 <= x,y < m < 2**63.
+        product = Int[128](x) * Int[128](y)
+        q = int(product) * inv
+        v = int((product - Int[128](q) * Int[128](m)) >> Int[128](64))
+        return v + m if v < 0 else v
+
+    m = abs(Int[128](mod))
+    if mod == -9223372036854775807 - 1:
+        a = Int[128](base) & (m - Int[128](1))
+        if exp < 0:
+            a = inverse(a, m)
+    else:
+        residue = divmod(base, abs(mod))[1]
+        if exp < 0:
+            residue = inverse(residue, abs(mod))
+        a = Int[128](residue)
+    power = abs(Int[128](exp))
+    if power == Int[128](1):
+        result = a
+    elif mod & 1 and power > Int[128](16):
+        # Newton iteration doubles the number of correct low bits of 1/m.
+        inv = int(m)
+        for _ in range(5):
+            inv *= 2 - int(m) * inv
+        # Only the running base carries the Montgomery factor 2**64.
+        x = int((a << Int[128](64)) % m)
+        acc = 1 % int(m)
+        bits = UInt[64](power)
+        while bits:
+            product = montgomery(acc, x, int(m), inv)
+            if bits & UInt[64](1):
+                acc = product
+            x = montgomery(x, x, int(m), inv)
+            bits >>= UInt[64](1)
+        result = Int[128](acc)
+    else:
+        result = Int[128](1) % m
+        while power:
+            if power & Int[128](1):
+                result = result * a % m
+            a = a * a % m
+            power >>= Int[128](1)
     if mod < 0 and result != Int[128](0):
         result -= m
     return int(result)
+''',
+    "clear_slice": '''
+def {name}(size: int, values, section):
+    if size < 0:
+        raise ValueError("negative count")
+    start, _, step, length = section.adjust_indices(len(values))
+    zero = False if isinstance(values, list[bool]) else 0
+    if size != length:
+        # Ordinary slices can resize the buffer. Extended slices must match.
+        values[section] = [zero] * size
+        return
+    for i in range(length):
+        values[start + i * step] = zero
 ''',
     "zeros": '''
 def {name}(size: int):
@@ -86,10 +203,14 @@ def {name}(size: int):
     return [0] * size
 ''',
     "input_ints": '''
-def {name}(text: str, count: Literal[int] = -1):
+def {name}(text: str, count: Literal[int] = -1, mode: Literal[str] = "list"):
     # Small fixed-width reads can return a tuple without allocating a list.
     fixed: Literal[bool] = count > 0 and count <= 32
-    if fixed:
+    if mode == "sum":
+        values = 0
+    elif mode == "set":
+        values = set[int]()
+    elif fixed:
         values = __array__[int](count)
     else:
         values = list[int](count if count >= 0 else 8)
@@ -97,7 +218,7 @@ def {name}(text: str, count: Literal[int] = -1):
     n = len(text)
     i = 0
     while i < n:
-        c = ord(text[i])
+        c = int(text.ptr[i])
         if c == 32 or 9 <= c <= 13:
             i += 1
             continue
@@ -107,13 +228,13 @@ def {name}(text: str, count: Literal[int] = -1):
         digits = i
         value = 0
         while i < n and i - digits < 18:
-            code = ord(text[i])
+            code = int(text.ptr[i])
             if not 48 <= code <= 57:
                 break
             value = value * 10 + (code - 48)
             i += 1
         if i < n:
-            code = ord(text[i])
+            code = int(text.ptr[i])
         if i == digits or (i < n and code != 32 and not 9 <= code <= 13):
             # Use the normal integer parser only for this unusual token.
             while i < n and not text[i].isspace():
@@ -123,13 +244,19 @@ def {name}(text: str, count: Literal[int] = -1):
             value = -value
         if count >= 0 and size == count:
             raise ValueError("too many values to unpack")
-        if fixed:
+        if mode == "sum":
+            values += value
+        elif mode == "set":
+            values.add(value)
+        elif fixed:
             values[size] = value
         else:
             values.append(value)
         size += 1
     if count >= 0 and size != count:
         raise ValueError("not enough values to unpack")
+    if mode == "sorted" or mode == "reversed":
+        values.sort(reverse=mode == "reversed")
     if fixed:
         return tuple(values[j] for j in static.range(count))
     else:
@@ -146,11 +273,25 @@ def {name}(iterable, count):
         raise ValueError("not enough values to unpack")
     return items
 ''',
+    "output_item": '''
+def {name}(value):
+    if isinstance(value, int):
+        return value
+    return str(value)
+''',
+    "print_value": '''
+def {name}(value):''' + DECIMAL + '''
+    if isinstance(value, int):
+        digits = __array__[byte](20)
+        print(decimal(value, digits))
+    else:
+        print(value)
+''',
     "join_values": '''
-def {name}(separator: str, values):
+def {name}(separator: str, values):''' + DECIMAL + '''
     if isinstance(values, list[str]):
         return separator.join(values)
-    if isinstance(values, list[int]):
+    if isinstance(values, list[int]) or isinstance(values, Generator[int]) or isinstance(values, range):
         from internal.types.strbuf import strbuf
         output = strbuf()
         # A signed 64-bit integer needs at most 19 digits and a sign.
@@ -158,20 +299,7 @@ def {name}(separator: str, values):
         for i, value in enumerate(values):
             if i:
                 output.append(separator)
-            if value == -9223372036854775807 - 1:
-                output.append(str(value))
-                continue
-            x = abs(value)
-            pos = 19
-            while x >= 10:
-                digits[pos] = byte(48 + x % 10)
-                pos -= 1
-                x //= 10
-            digits[pos] = byte(48 + x)
-            if value < 0:
-                pos -= 1
-                digits[pos] = byte(45)
-            output.append(str(digits.ptr + pos, 20 - pos))
+            output.append(decimal(value, digits))
         return str(output)
     return separator.join(str(value) for value in values)
 ''',
@@ -185,10 +313,11 @@ def {name}(join_values, values, sep=None, end=None, file=None, flush=False):
         else:
             print(*values, sep=separator, end=ending, file=file, flush=flush)
         return
-    if isinstance(values, list[int]) or isinstance(values, list[str]):
+    if (isinstance(values, list[int]) or isinstance(values, list[str])
+            or isinstance(values, Generator[int]) or isinstance(values, range)):
         text = join_values(separator, values)
     else:
-        # Exhaust iterators before formatting, as in Python's argument expansion.
+        # Exhaust iterators before calling potentially user-defined __str__ methods.
         text = join_values(separator, list(values))
     if file is None:
         print(text, end=ending, flush=flush)
@@ -553,6 +682,8 @@ class Converter(ast.NodeVisitor):
         self.cache_references = set()
         self.tuple_helpers = {}
         self.byte_buffers = set()
+        self.list_slices = set()
+        self.flag_buffers = set()
         self.skip = set()
 
     def wrap(self, node, prefix, suffix=")"):
@@ -1036,13 +1167,31 @@ class Converter(ast.NodeVisitor):
                      for n in function_body_nodes(stmt.body) if isinstance(n, ast.Nonlocal) for name in n.names}
         binary = {name for name, value in assignments.items()
                   if counts[name] == 1 and self.from_binary_read(value)}
-        buffers = set()
+        buffers = {}
+        lists = set()
         for name, value in assignments.items():
+            # Tuple slicing requires literal bounds in Codon. Only pass a
+            # runtime slice to the sum helper for known list constructions.
+            origin = value
+            while isinstance(origin, ast.BinOp) and isinstance(origin.op, (ast.Add, ast.Mult)):
+                origin = origin.left
+            if counts[name] == 1 and (isinstance(origin, (ast.List, ast.ListComp))
+                    or any(called(origin, f) and not self.bindings[f] for f in ("list", "sorted"))):
+                lists.add(name)
             if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):
                 value = value.left
             if called(value, "bytearray") and not self.bindings["bytearray"] and counts[name] == 1:
-                buffers.add(name)
+                buffers[name] = value
         for node in nodes:
+            if (called(node, "print") and not self.bindings["print"] and len(node.args) == 1
+                    and not node.keywords and not isinstance(node.args[0], (ast.Constant, ast.Starred))
+                    and self.in_loop(node)):
+                self.replace(node.func, self.shim("print_value"))
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "join" and len(node.args) == 1 and not node.keywords
+                    and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str)
+                    and isinstance(node.args[0], ast.Name) and not self.bindings["str"]):
+                self.prepare_output_list(node, assignments)
             if (isinstance(node, ast.Assign) and len(node.targets) > 1 and isinstance(node.value, ast.Constant)
                     and all(isinstance(t, ast.Name) and t.id in nonlocals for t in node.targets)):
                 # Codon aliases the captured storage of chained assignments.
@@ -1062,6 +1211,8 @@ class Converter(ast.NodeVisitor):
                             for n in function_body_nodes(node.body))):
                 self.wrap(node.iter, f"{self.shim('growing_list')}(")
             if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+                if node.value.id in lists and isinstance(node.slice, ast.Slice):
+                    self.list_slices.add(node)
                 if node.value.id in buffers and isinstance(node.slice, ast.Slice):
                     self.byte_buffers.add(node)
                 if (node.value.id in binary and isinstance(node.ctx, ast.Load)
@@ -1076,6 +1227,73 @@ class Converter(ast.NodeVisitor):
                 self.convert_tuple(node.elt, node.elt, self.row_width(node, nodes))
             if called(node, "tuple") and not self.bindings["tuple"] and len(node.args) == 1 and not node.keywords:
                 self.convert_fixed_tuple(node, nodes, assignments)
+        for name, call in buffers.items():
+            if self.only_flag_access(name, call):
+                self.flag_buffers.add(call)
+
+    def in_loop(self, node):
+        while node in self.parents:
+            node = self.parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.Lambda)):
+                return False
+            if isinstance(node, (ast.For, ast.While)):
+                return True
+        return False
+
+    def prepare_output_list(self, join, assignments):
+        # Keep integers unformatted until the final join. Require one append
+        # site so that the list still has a single element type in Codon.
+        target = join.args[0]
+        initial = assignments.get(target.id)
+        if (not isinstance(initial, ast.List) or initial.elts or self.bindings[target.id] != 1
+                or self.source.comments_in(*self.source.span(join)) or DYNAMIC_LOOKUP & self.loaded_names):
+            return
+        conversion = None
+        for use in self.uses_of(target.id):
+            parent = self.parents[use]
+            if use is target or isinstance(parent, (ast.If, ast.IfExp)) and parent.test is use:
+                continue
+            if not isinstance(parent, ast.Attribute) or parent.attr != "append" or conversion:
+                return
+            call = self.parents[parent]
+            if (not isinstance(call, ast.Call) or call.func is not parent or call.keywords
+                    or len(call.args) != 1 or not called(call.args[0], "str")):
+                return
+            conversion = call.args[0]
+        if (not conversion or len(conversion.args) != 1 or conversion.keywords
+                or isinstance(conversion.args[0], ast.Starred)):
+            return
+        self.replace(conversion.func, self.shim("output_item"))
+        self.replace(join, f"{self.shim('join_values')}({self.source.segment(join.func.value)}, {target.id})")
+        self.skip.add(join)
+
+    def only_flag_access(self, name, call):
+        # A byte is enough when the buffer never escapes and its elements are
+        # only tested for truth or cleared via a slice.
+        if (self.bindings[name] != 1 or len(call.args) != 1 or call.keywords
+                or not isinstance(call.args[0], ast.Constant) or call.args[0].value not in (b"\0", b"\1")):
+            return False
+        for use in self.uses_of(name):
+            sub = self.parents[use]
+            if not isinstance(sub, ast.Subscript) or sub.value is not use:
+                return False
+            parent = self.parents[sub]
+            if isinstance(sub.ctx, ast.Store):
+                if sub not in self.byte_buffers or not self.clear_slice_args(parent):
+                    return False
+            elif not (isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is sub
+                      or isinstance(parent, ast.comprehension) and sub in parent.ifs):
+                return False
+        return True
+
+    def clear_slice_args(self, node):
+        if (not isinstance(node, ast.Assign) or len(node.targets) != 1
+                or not called(node.value, "bytes") or self.bindings["bytes"]
+                or len(node.value.args) != 1 or node.value.keywords
+                or isinstance(node.value.args[0], ast.Starred)
+                or self.source.comments_in(*self.source.span(node))):
+            return None
+        return self.slice_arguments(node.targets[0])
 
     def prepare_bounded_products(self, statements, counts):
         # A typical feasibility check exits immediately when a running product
@@ -1498,7 +1716,7 @@ class Converter(ast.NodeVisitor):
                 and self.safe_path(reader) in READERS and not self.bindings["next"]):
             return f'next({self.reader_stream(reader)}._iter(), ""){suffix}'
 
-    def convert_integer_input(self, expression, mapped, count=-1):
+    def convert_integer_input(self, expression, mapped, count=-1, *, mode="list"):
         # Only fuse eager reads. Standalone map objects must keep their lazy evaluation.
         indirect = self.no_arg_return(mapped)
         if indirect is not None:
@@ -1515,11 +1733,13 @@ class Converter(ast.NodeVisitor):
         if not isinstance(read, ast.Call):
             return False
         start, end = self.source.span(expression)
-        count_arg = f", {count}" if count >= 0 else ""
+        options = f", {count}" if count >= 0 else ""
+        if mode != "list":
+            options += f', mode="{mode}"'
         if not self.source.comments_in(start, end):
             line = self.integer_input_line(read)
             if line is not None:
-                self.source.edit(start, end, f"{self.shim('input_ints')}({line}{count_arg})")
+                self.source.edit(start, end, f"{self.shim('input_ints')}({line}{options})")
                 return True
         # Keep sized reads and prompts at their original site, including any
         # arguments whose names would resolve differently inside a helper.
@@ -1532,7 +1752,7 @@ class Converter(ast.NodeVisitor):
         if self.source.comments_in(start, read_start) or self.source.comments_in(read_end, end):
             return False
         self.source.edit(start, read_start, f"{self.shim('input_ints')}(")
-        self.source.edit(read_end, end, f"{count_arg})")
+        self.source.edit(read_end, end, f"{options})")
         self.visit(read)
         return True
 
@@ -1540,6 +1760,16 @@ class Converter(ast.NodeVisitor):
         if self.drop_unused_defaultdict(node):
             return
         value = node.value
+        if node.targets[0] in self.byte_buffers:
+            args = self.clear_slice_args(node)
+            if args:
+                start, end = self.source.span(node)
+                size = value.args[0]
+                left, right = self.source.span(size)
+                self.source.edit(start, left, f"{self.shim('clear_slice')}(")
+                self.source.edit(right, end, f", {args})")
+                self.visit(size)
+                return
         if (len(node.targets) == 1 and isinstance(node.targets[0], (ast.List, ast.Tuple))
                 and self.is_iterator(value)):
             items = node.targets[0].elts
@@ -1552,6 +1782,28 @@ class Converter(ast.NodeVisitor):
                     self.wrap(value, "list(")
             else:
                 self.wrap(value, f"{self.shim('unpack')}(", f", {len(items)})")
+        self.generic_visit(node)
+
+    def visit_ListComp(self, node):
+        gen = node.generators[0]
+        if (len(node.generators) == 1 and not gen.ifs and not gen.is_async
+                and isinstance(gen.target, ast.Name) and called(gen.iter, "range")
+                and not any(self.bindings[n] for n in ("range", "list", "Array", "len", "type", "*"))
+                and not self.source.comments_in(*self.source.span(node))):
+            start, end = self.source.span(node)
+            left, right = self.source.span(gen.iter)
+            if named(node.elt, gen.target.id):
+                self.source.edit(start, left, f"{self.shim('range_list')}(")
+                self.source.edit(right, end, ")")
+                self.visit(gen.iter)
+                return
+            if isinstance(node.elt, ast.Constant) and type(node.elt.value) in (int, bool, float):
+                item = self.source.segment(node.elt)
+                self.source.edit(start, left, f"{self.shim('repeat')}({item}, len(")
+                self.source.edit(right, end, "))")
+                self.visit(node.elt)
+                self.visit(gen.iter)
+                return
         self.generic_visit(node)
 
     def visit_If(self, node):
@@ -1656,6 +1908,19 @@ class Converter(ast.NodeVisitor):
 
     def visit_Call(self, node):
         func = node.func
+        if (isinstance(func, ast.Name) and func.id in {"min", "max"} and not self.bindings[func.id]
+                and len(node.args) == 1 and not node.keywords
+                and self.convert_integer_input(node.args[0], node.args[0])):
+            return
+        if (named(func, "list") and len(node.args) == 1 and not node.keywords
+                and called(node.args[0], "range")
+                and not any(self.bindings[n] for n in ("list", "range", "Array", "*"))):
+            self.source.edit(*self.source.span(func), self.shim("range_list"))
+        if named(func, "sum"):
+            replacement = self.sum_slice(node)
+            if replacement:
+                self.replace(node, replacement)
+                return
         if (named(func, "int") and not self.bindings["int"] and not self.bindings["*"]
                 and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Call)
                 and not self.source.comments_in(*self.source.span(node.args[0]))):
@@ -1674,9 +1939,19 @@ class Converter(ast.NodeVisitor):
                 self.replace(func, "list")
                 self.wrap(keys.args[0], "(", "), None")
                 self.warn(node, "dict.fromkeys のキーを可変長のリストで受け取ります")
-        if (named(func, "list") and len(node.args) == 1 and not node.keywords
-                and self.convert_integer_input(node, node.args[0])):
-            return
+        if (isinstance(func, ast.Name) and func.id in {"list", "sum", "set", "sorted"}
+                and not self.bindings[func.id] and len(node.args) == 1):
+            mode = func.id
+            if node.keywords:
+                option = node.keywords[0]
+                if (mode != "sorted" or len(node.keywords) != 1 or option.arg != "reverse"
+                        or not isinstance(option.value, ast.Constant) or type(option.value.value) is not bool):
+                    self.generic_visit(node)
+                    return
+                if option.value.value:
+                    mode = "reversed"
+            if self.convert_integer_input(node, node.args[0], mode=mode):
+                return
         if (isinstance(func, ast.Name) and func.id in {"exit", "quit"}
                 and not self.bindings[func.id] and not self.bindings["*"]):
             self.source.edit(*self.source.span(func), self.shim("exit"))
@@ -1688,6 +1963,8 @@ class Converter(ast.NodeVisitor):
             self.source.edit(start, end, self.shim("print_iterable"))
             self.source.edit(star, star + 1, f"{self.shim('join_values')}, ")
             values = node.args[0].value
+            if not node.keywords and self.convert_integer_input(values, values):
+                return
             if (isinstance(values, (ast.ListComp, ast.GeneratorExp)) and isinstance(values.elt, ast.IfExp)
                     and len(values.generators) == 1 and not self.bindings["str"] and not self.bindings["range"]):
                 gen = values.generators[0]
@@ -1712,6 +1989,11 @@ class Converter(ast.NodeVisitor):
                     self.warn(node, f"{func.id} は手動で Codon の表現に置き換えてください")
             elif len(node.args) == 3 and not node.keywords and not self.bindings["*"]:
                 self.source.edit(*self.source.span(func), self.shim("mod_pow"))
+                modulus = node.args[2]
+                if isinstance(modulus, ast.Name) and modulus.id in self.input_integers:
+                    pos = self.source.span(modulus)[1]
+                    if self.source.data[pos:self.source.span(node)[1] - 1].strip() in (b"", b","):
+                        self.source.edit(pos, pos, ", dynamic=True")
             elif len(node.args) >= 3 or (len(node.args) == 2 and integer_value(node.args[0]) is not None):
                 exponent = integer_value(node.args[1])
                 if exponent is not None and exponent < 0:
@@ -1724,9 +2006,13 @@ class Converter(ast.NodeVisitor):
         arg = node.args[0]
         if called(node, "bytearray"):
             if isinstance(arg, ast.Constant) and isinstance(arg.value, bytes):
-                if not self.replace(node, repr(list(arg.value))):
+                flags = node in self.flag_buffers
+                items = [bool(arg.value[0])] if flags else list(arg.value)
+                if not self.replace(node, repr(items)):
                     return False
                 self.skip.add(arg)
+                if flags:
+                    return True
             elif self.from_binary_read(arg) and not any(self.bindings[n] for n in ("list", "map", "ord")):
                 self.source.edit(*self.source.span(node.func), "list")
                 self.wrap(arg, "map(ord, ")
@@ -1777,6 +2063,9 @@ class Converter(ast.NodeVisitor):
 
     def visit_BinOp(self, node):
         self.check_integer(node)
+        if (isinstance(node.op, ast.Mult) and isinstance(node.left, ast.List)
+                and len(node.left.elts) == 1 and self.repeat_list(node)):
+            return
         if (isinstance(node.op, ast.Sub) and isinstance(node.left, ast.Compare)
                 and isinstance(node.right, ast.Compare) and not self.bindings["int"] and not self.bindings["*"]):
             self.wrap(node.left, "int(")
@@ -1791,6 +2080,44 @@ class Converter(ast.NodeVisitor):
                 self.replace(node, f"(Int[128](1) << Int[128]({integer_value(node.right)}))")
                 return
         self.generic_visit(node)
+
+    def repeat_list(self, node):
+        item = node.left.elts[0]
+        if not (isinstance(item, ast.Name) or integer_value(item) is not None
+                or isinstance(item, ast.Constant) and type(item.value) in (bool, float)):
+            return False
+        if any(self.bindings[n] for n in ("list", "range", "Array", "type", "*")):
+            return False
+        start, end = self.source.span(node)
+        left, right = self.source.span(node.right)
+        if (self.source.comments_in(start, left) or self.source.comments_in(right, end)
+                or any(start <= pos < left for pos, *_ in self.source.edits)):
+            return False
+        self.source.edit(start, left, f"{self.shim('repeat')}({self.source.segment(item)}, ")
+        self.source.edit(right, end, ")")
+        self.visit(item)
+        self.visit(node.right)
+        return True
+
+    def slice_arguments(self, node):
+        if (not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name)
+                or not isinstance(node.slice, ast.Slice) or self.bindings["slice"] or self.bindings["*"]):
+            return None
+        parts = (node.slice.lower, node.slice.upper, node.slice.step)
+        if any(part is not None and not isinstance(part, ast.Name) and integer_value(part) is None
+               for part in parts):
+            return None
+        args = ", ".join(self.source.segment(part) if part is not None else "None" for part in parts)
+        return f"{node.value.id}, slice({args})"
+
+    def sum_slice(self, node):
+        if (not called(node, "sum") or len(node.args) != 1 or node.keywords or self.bindings["sum"]
+                or node.args[0] not in self.list_slices
+                or self.source.comments_in(*self.source.span(node))):
+            return None
+        args = self.slice_arguments(node.args[0])
+        if args:
+            return f"{self.shim('sum_slice')}({args})"
 
     def convert_modulo(self, node):
         # Widen products before reduction, including the multiply-add in rolling hashes.
@@ -1815,22 +2142,26 @@ class Converter(ast.NodeVisitor):
                 and called(left.left, "sum") and called(left.right, "sum") and not self.bindings["sum"]
                 and all(len(call.args) == 1 and isinstance(call.args[0], ast.Subscript) and not call.keywords
                         for call in (left.left, left.right)))
+        simple = all(isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Subscript,
+                                    ast.BinOp, ast.Add, ast.Sub, ast.Mult))
+                     or isinstance(n, ast.Constant) and type(n.value) is int for n in ast.walk(left))
         if not square and not sums and bound <= 3037000499:
+            if (simple and isinstance(right, ast.Attribute) and isinstance(left, ast.BinOp)
+                    and not self.bindings["divmod"] and not self.bindings["*"]):
+                return self.replace(node, f"{self.shim('field_mod')}({self.source.segment(left)}, "
+                                          f"{self.source.segment(right)}, {bound})")
             if not self.bindings["divmod"] and (isinstance(left, ast.Name) or any(
                     isinstance(item, ast.Sub) for item in ast.walk(left))):
                 return self.replace(node, f"divmod({self.source.segment(left)}, {self.source.segment(right)})[1]")
             return False
-        if not sums and any(
-                not isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Subscript, ast.Constant,
-                                   ast.BinOp, ast.Add, ast.Sub, ast.Mult))
-                or isinstance(n, ast.Constant) and type(n.value) is not int for n in ast.walk(node.left)):
+        if not sums and not simple:
             return False
 
         def widened(value):
             if isinstance(value, ast.BinOp):
                 op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}[type(value.op)]
                 return f"({widened(value.left)} {op} {widened(value.right)})"
-            return f"Int[128]({self.source.segment(value)})"
+            return f"Int[128]({self.sum_slice(value) or self.source.segment(value)})"
 
         return self.replace(node, f"{self.shim('remainder')}({widened(left)}, {self.source.segment(right)})")
 
@@ -1855,7 +2186,19 @@ class Converter(ast.NodeVisitor):
         self.moduli = {}
         self.local_moduli = {}
         self.modular_powers = set()
+        self.input_integers = set()
         for node in self.parents:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.value, ast.Call):
+                read = self.no_arg_return(node.value) or node.value
+                target = node.targets[0]
+                if called(read, "int") and len(read.args) == 1 and isinstance(read.args[0], ast.Call):
+                    targets = [target]
+                elif (called(read, "map") and len(read.args) == 2 and named(read.args[0], "int")
+                      and isinstance(target, (ast.Tuple, ast.List))):
+                    targets = target.elts
+                else:
+                    targets = ()
+                self.input_integers.update(t.id for t in targets if isinstance(t, ast.Name) and self.bindings[t.id] == 1)
             name = assignment_name(node)
             if not name:
                 continue
@@ -1886,6 +2229,7 @@ class Converter(ast.NodeVisitor):
                 self.warn(first, f"再定義前のクラス {first.name} を別名 {name} で定義しました")
 
     def convert(self):
+        self.functions = {node.name: node for node in self.plain_functions}
         self.collect_paths()
         self.erase_generic_class()
         self.collect_moduli()
@@ -1893,7 +2237,6 @@ class Converter(ast.NodeVisitor):
         self.math_imported = False
         self.math_imports = sum(alias.name == "math" and not alias.asname
                                 for n in self.tree.body if isinstance(n, ast.Import) for alias in n.names)
-        self.functions = {node.name: node for node in self.plain_functions}
         self.constructors = {cls.name: method for cls in self.tree.body if isinstance(cls, ast.ClassDef)
                              for method in cls.body if isinstance(method, ast.FunctionDef) and method.name == "__init__"}
         self.generators = {n.name for n in self.parents if isinstance(n, ast.FunctionDef)

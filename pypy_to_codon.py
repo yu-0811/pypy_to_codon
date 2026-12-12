@@ -86,8 +86,14 @@ def {name}(size: int):
     return [0] * size
 ''',
     "input_ints": '''
-def {name}(text: str, count=-1):
-    values = list[int](count if count >= 0 else 8)
+def {name}(text: str, count: Literal[int] = -1):
+    # Small fixed-width reads can return a tuple without allocating a list.
+    fixed: Literal[bool] = count > 0 and count <= 32
+    if fixed:
+        values = __array__[int](count)
+    else:
+        values = list[int](count if count >= 0 else 8)
+    size = 0
     n = len(text)
     i = 0
     while i < n:
@@ -95,6 +101,7 @@ def {name}(text: str, count=-1):
         if c == 32 or 9 <= c <= 13:
             i += 1
             continue
+        start = i
         if c == 45 or c == 43:
             i += 1
         digits = i
@@ -108,15 +115,25 @@ def {name}(text: str, count=-1):
         if i < n:
             code = ord(text[i])
         if i == digits or (i < n and code != 32 and not 9 <= code <= 13):
-            # Long integers and unusual tokens need the normal integer parser.
-            values = list(map(int, text.split()))
-            break
-        values.append(-value if c == 45 else value)
-        if count >= 0 and len(values) > count:
-            break
-    if count >= 0 and len(values) != count:
-        raise ValueError("too many values to unpack" if len(values) > count else "not enough values to unpack")
-    return values
+            # Use the normal integer parser only for this unusual token.
+            while i < n and not text[i].isspace():
+                i += 1
+            value = int(text[start:i])
+        elif c == 45:
+            value = -value
+        if count >= 0 and size == count:
+            raise ValueError("too many values to unpack")
+        if fixed:
+            values[size] = value
+        else:
+            values.append(value)
+        size += 1
+    if count >= 0 and size != count:
+        raise ValueError("not enough values to unpack")
+    if fixed:
+        return tuple(values[j] for j in static.range(count))
+    else:
+        return values
 ''',
     "unpack": '''
 def {name}(iterable, count):
@@ -974,6 +991,12 @@ class Converter(ast.NodeVisitor):
             if (name and isinstance(self.parents[stmt], ast.FunctionDef) and counts[name] == 1
                     and isinstance(stmt.value, ast.Attribute) and self.safe_path(stmt.value) in READERS):
                 local_readers[name] = stmt.value
+        # Resolve reads before converting their enclosing tuple expressions.
+        for node in nodes:
+            if isinstance(node, ast.Name) and node.id in local_readers and isinstance(node.ctx, ast.Load):
+                reader = local_readers[node.id]
+                if node.lineno > reader.end_lineno:
+                    self.reader_aliases[node] = reader
         self.prepare_empty_lists(nodes, counts, assignments)
         self.prepare_dict_defaults(nodes, counts, assignments)
         nonlocals = {name for stmt in nodes if isinstance(stmt, ast.FunctionDef)
@@ -987,10 +1010,6 @@ class Converter(ast.NodeVisitor):
             if called(value, "bytearray") and not self.bindings["bytearray"] and counts[name] == 1:
                 buffers.add(name)
         for node in nodes:
-            if isinstance(node, ast.Name) and node.id in local_readers and isinstance(node.ctx, ast.Load):
-                reader = local_readers[node.id]
-                if node.lineno > reader.end_lineno:
-                    self.reader_aliases[node] = reader
             if (isinstance(node, ast.Assign) and len(node.targets) > 1 and isinstance(node.value, ast.Constant)
                     and all(isinstance(t, ast.Name) and t.id in nonlocals for t in node.targets)):
                 # Codon aliases the captured storage of chained assignments.
@@ -1021,9 +1040,7 @@ class Converter(ast.NodeVisitor):
             if called(node, "zip") and not self.bindings["zip"]:
                 self.convert_transpose(node, assignments)
             if isinstance(node, ast.GeneratorExp) and self.is_iterator(node.elt):
-                helper = self.row_helper(node, nodes)
-                if helper:
-                    self.wrap(node.elt, f"{helper}(")
+                self.convert_tuple(node.elt, node.elt, self.row_width(node, nodes))
             if called(node, "tuple") and not self.bindings["tuple"] and len(node.args) == 1 and not node.keywords:
                 self.convert_fixed_tuple(node, nodes, assignments)
 
@@ -1172,7 +1189,7 @@ class Converter(ast.NodeVisitor):
                     self.replace(call.args[0], "list[int]()")
                     self.warn(call, "属性への代入から空リストの要素型を int と推定しました")
 
-    def row_helper(self, rows, nodes):
+    def row_width(self, rows, nodes):
         name = assignment_name(self.parents[rows])
         if not name:
             return
@@ -1193,15 +1210,13 @@ class Converter(ast.NodeVisitor):
                 if function.name == "__init__" and isinstance(rows, ast.ListComp):
                     widths.update(len(a.elts) for a in use.args if isinstance(a, ast.Tuple))
         if len(widths) == 1:
-            return self.tuple_helper(rows, widths.pop())
+            return widths.pop()
 
     def convert_fixed_tuple(self, call, nodes, assignments):
         value = call.args[0]
         parent = self.parents[call]
         if isinstance(parent, ast.ListComp) and parent.elt is call and self.is_iterator(value):
-            helper = self.row_helper(parent, nodes)
-            if helper:
-                self.source.edit(*self.source.span(call.func), helper)
+            self.convert_tuple(call, value, self.row_width(parent, nodes))
             return
         widths = set()
         if self.is_iterator(value) and assignment_name(parent):
@@ -1217,20 +1232,24 @@ class Converter(ast.NodeVisitor):
             if (isinstance(constructor, ast.Call) and isinstance(constructor.func, ast.Name)
                     and constructor.func.id in self.constructors):
                 widths.update(len(a.elts) for a in constructor.args if isinstance(a, ast.Tuple))
-        if len(widths) != 1:
-            return
-        helper = self.tuple_helper(call, widths.pop())
-        if helper:
-            self.source.edit(*self.source.span(call.func), helper)
+        if len(widths) == 1:
+            self.convert_tuple(call, value, widths.pop())
 
-    def tuple_helper(self, call, width):
-        if width < 1 or width > 32:
+    def convert_tuple(self, expression, value, width):
+        if width is None or not 1 <= width <= 32:
+            return
+        self.warn(expression, f"利用箇所から {width} 要素のタプルと推定しました。入力時に長さを検査します")
+        if self.convert_integer_input(expression, value, width):
+            self.skip.add(expression)
             return
         if width not in self.tuple_helpers:
             self.tuple_helpers[width] = self.fresh_name(f"tuple_{width}")
             self.shim("unpack")
-        self.warn(call, f"利用箇所から {width} 要素のタプルと推定しました。入力時に長さを検査します")
-        return self.tuple_helpers[width]
+        helper = self.tuple_helpers[width]
+        if expression is value:
+            self.wrap(expression, f"{helper}(")
+        else:
+            self.source.edit(*self.source.span(expression.func), helper)
 
     @staticmethod
     def row_widths(nodes, name):
@@ -1417,8 +1436,37 @@ class Converter(ast.NodeVisitor):
         name = node.func.id
         return name in self.iterator_functions or (name in ITERATOR_BUILTINS and not self.bindings[name])
 
+    def no_arg_return(self, call):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.args or call.keywords:
+            return None
+        function = self.functions.get(call.func.id)
+        if function:
+            args = function.args
+            if not (args.posonlyargs or args.args or args.kwonlyargs or args.vararg or args.kwarg):
+                return single_return_expression(function)
+
+    def integer_input_line(self, read):
+        # A plain input helper may trim whitespace already ignored by split().
+        line = self.no_arg_return(read) or read
+        if (isinstance(line, ast.Call) and isinstance(line.func, ast.Attribute)
+                and line.func.attr in {"strip", "rstrip"} and not line.args and not line.keywords):
+            line = line.func.value
+        if not isinstance(line, ast.Call) or line.args or line.keywords:
+            return None
+        if called(line, "input") and not self.bindings["input"]:
+            return "input()"
+        reader = self.reader_aliases.get(line.func, line.func)
+        # File._iter yields a view of the getline buffer. Only an immediate
+        # parse is safe because the next read can overwrite that buffer.
+        if (isinstance(reader, ast.Attribute) and reader.attr == "readline"
+                and self.safe_path(reader) in READERS and not self.bindings["next"]):
+            return f'next({self.reader_stream(reader)}._iter(), "")'
+
     def convert_integer_input(self, expression, mapped, count=-1):
         # Only fuse eager reads. Standalone map objects must keep their lazy evaluation.
+        indirect = self.no_arg_return(mapped)
+        if indirect is not None:
+            mapped = indirect
         if (not called(mapped, "map") or len(mapped.args) != 2 or mapped.keywords
                 or not named(mapped.args[0], "int")
                 or any(self.bindings[name] for name in ("int", "map", "list", "*"))):
@@ -1430,24 +1478,26 @@ class Converter(ast.NodeVisitor):
         read = split.func.value
         if not isinstance(read, ast.Call):
             return False
+        start, end = self.source.span(expression)
+        count_arg = f", {count}" if count >= 0 else ""
+        if not self.source.comments_in(start, end):
+            line = self.integer_input_line(read)
+            if line is not None:
+                self.source.edit(start, end, f"{self.shim('input_ints')}({line}{count_arg})")
+                return True
+        # Keep sized reads and prompts at their original site, including any
+        # arguments whose names would resolve differently inside a helper.
+        if indirect is not None:
+            return False
         reader = self.reader_aliases.get(read.func, read.func)
         if not (self.safe_path(reader) in READERS or called(read, "input") and not self.bindings["input"]):
             return False
-        start, end = self.source.span(expression)
         read_start, read_end = self.source.span(read)
         if self.source.comments_in(start, read_start) or self.source.comments_in(read_end, end):
             return False
         self.source.edit(start, read_start, f"{self.shim('input_ints')}(")
-        self.source.edit(read_end, end, f", {count})" if count >= 0 else ")")
-        # File._iter yields a view of the getline buffer. The parser consumes
-        # it before the next read, so only this immediate use can skip copying.
-        if (isinstance(reader, ast.Attribute) and reader.attr == "readline"
-                and self.safe_path(reader) in READERS and not read.args and not read.keywords
-                and not self.bindings["next"] and not self.source.comments_in(read_start, read_end)):
-            stream = self.reader_stream(reader)
-            self.source.edit(read_start, read_end, f'next({stream}._iter(), "")')
-        else:
-            self.visit(read)
+        self.source.edit(read_end, end, f"{count_arg})")
+        self.visit(read)
         return True
 
     def visit_Assign(self, node):

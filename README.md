@@ -1,113 +1,123 @@
 # PyPy → Codon
 
-競技プログラミングの Python 提出コードを Codon 0.19.3 向けに変換するツールです。CLI と Web UI は Python 3.10 以降の標準ライブラリで動きます。
+競技プログラミングの PyPy / Python 提出コードを、Codon（0.19.3）向けに自動変換するツールです。
 
-変換結果の冒頭には、このツールの URL と変換前のコード全文がコメントとして付きます。
+ブラウザ上でそのまま使える Web UI と、手元でコンパイル確認や出力比較まで行えるローカル Web UI / CLI を用意しています。
 
-## Web UI
+---
+
+## Web UI で変換する
+
+以下のページから、インストールや環境構築なしでブラウザ上で変換できます。
+
+- Web UI: https://yu-0811.github.io/pypy_to_codon/
+
+変換処理はブラウザ内で完結するため、コードは外部サーバーに送信されません。初回変換時のみ実行環境の読み込みに数秒かかることがあります。
+
+### 使い方
+
+1. 左側の「PyPy 入力」にコードを貼り付けるか、「ファイルを開く」で `.py` ファイルを選びます。
+2. 「変換する」ボタン（`Ctrl + Enter` / Mac は `⌘ + Enter`）を押します。
+3. 右側の「Codon 出力」から「コピー」または「保存」をして提出します。
+
+### コンパイルエラーの箇所を元のコードから探す
+
+AtCoder などでコンパイルエラーが出た場合、「Codon 出力」の下にある「出力 ○ 行目」にエラーの行番号を入力するか、出力欄の該当行をクリックしてください。「入力 ○ 行目へ」ボタンを押すと、変換前の対応する行にジャンプできます。
+
+> 公開版 Web UI では変換と警告表示のみ行います。Codon でのコンパイル確認やサンプル比較を行いたい場合は、下のローカル版を使ってください。
+
+---
+
+## ローカルで変換・検証する
+
+### 必要な環境
+
+- 変換のみ: Python 3.10 以降（追加パッケージ不要）
+- コンパイル確認: `codon` コマンド
+- サンプル出力比較: `codon` および `pypy3` コマンド
+
+### 準備
+
+```sh
+git clone https://github.com/yu-0811/pypy_to_codon.git
+cd pypy_to_codon
+```
+
+### ローカル Web UI を使う
+
+手元に `codon` が入っている場合、ローカル Web UI を使うと変換と同時に Codon のコンパイル確認まで自動で行えます。
 
 ```sh
 python3 web_ui.py
 ```
 
-ブラウザで [http://127.0.0.1:8000/](http://127.0.0.1:8000/) を開きます。コードを貼り付けるか、ファイルを開いて「変換する」を押すと、変換後のコードを Codon でリリースビルドします。変換結果はクリップボードにコピーするか `.py` ファイルとして保存できます。
-
-Codon のコンパイルエラーには、出力行に対応する元の Python の行番号とコードも表示します。診断の「入力」「出力」ボタンでそれぞれの該当行に移動できます。複数行をまとめて書き換えた場合は書き換え開始行が目安です。変換時に追加した補助関数や外部ライブラリなど、対応する入力行がない場合は元の行番号を表示しません。
-
-コンパイル確認には `PATH` 上の `codon` が必要です。ポートは `--port 8080` のように変更できます。サンプル入力での実行と出力比較には CLI の `--test-input` を使えます。
-
-## GitHub Pages
-
-公開版は Pyodide を使い、変換・診断・コピー・保存をブラウザ内で行います。Codon のコンパイル確認にはローカルの Web UI または CLI を使えます。AtCoder などでコンパイルエラーが出た場合は、変換結果の下に出力行番号を入力するか、出力欄の該当行をクリックすると、対応する入力行に移動するボタンが表示されます。
-
-リポジトリの **Settings → Pages → Source** で **GitHub Actions** を選ぶと、`main` に Web UI や変換処理の変更をプッシュしたときに `Deploy GitHub Pages` が公開します。[GitHub Pages の公開設定](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
-
-## CLI
-
-コンパイル確認には `codon`、サンプル比較には `codon` と `pypy3` が必要です。
+起動後にブラウザで http://127.0.0.1:8000/ を開きます。ポートを変えたい場合は `--port` を指定してください。
 
 ```sh
+python3 web_ui.py --port 8080
+```
+
+コンパイルエラーや警告が出た場合は下部の「診断」に表示され、「入力 ○ 行目」 / 「出力 ○ 行目」ボタンから該当箇所へ移動できます。
+
+### CLI で変換する
+
+#### 基本の変換
+
+```sh
+# ファイルに変換結果を書き出す
 python3 pypy_to_codon.py main.py -o main_codon.py
+
+# -o を省略すると標準出力に出力される
+python3 pypy_to_codon.py main.py
+
+# 標準入力から読み込む
+python3 pypy_to_codon.py - < main.py > main_codon.py
+```
+
+#### コンパイル確認・サンプル入力での出力比較
+
+```sh
+# 変換後に Codon でリリースビルドを確認する
 python3 pypy_to_codon.py main.py -o main_codon.py --check
+
+# サンプル入力で PyPy と Codon の出力が一致するか比較する（複数指定可）
 python3 pypy_to_codon.py main.py -o main_codon.py \
   --test-input sample1.in --test-input sample2.in
 ```
 
-`-o` を省略すると変換結果が標準出力に出ます。入力ファイルに `-` を指定するとソースを標準入力から読みます。`--test-input` は変換後のソースを一度リリースビルドし、各入力で PyPy と Codon の標準出力をバイト単位で比較します。警告や検証結果は標準エラー出力に出ます。ビルド失敗や出力の不一致時は終了コード `1` を返します。`-o` に出力したソースは検証が失敗した場合も編集できます。
+ビルドに失敗した場合は元のコードの対応行を、出力が一致しなかった場合は不一致箇所（バイト位置と出力の一部）を表示して終了コード `1` で終了します。
 
-`--check`、`--test-input`、ベンチマークでは、Codon のコンパイルエラーの下に、対応する入力位置とコードを `入力 main.py:24: tmp /= 2` の形式で表示します。
+#### オプション一覧
 
-## 自動変換する箇所
-
-- `sys.stdin.readline` と `sys.stdin.read` を、パイプ入力にも対応する処理に置き換えます。`input = sys.stdin.readline`、トップレベルの `import sys as s` や `from sys import stdin` も扱います。
-- `sys.stdin.buffer` を Codon の文字列ストリームに変換します。`map(int, sys.stdin.buffer.read().split())` のような ASCII 数値入力を想定しています。変換対象の読み込み直後にある `.decode()` と `.decode("utf-8")` は取り除きます。
-- `a, b = map(int, input().split())` や `list(map(int, readline().split()))` のように整数列をすぐに展開する場合は、入力文字列から整数を直接読み取ります。標準入力の `readline()` だと判定できる場合は、Codon の行バッファをその場で読み取ってコピーを省きます。
-- `sys.setrecursionlimit`、`sys.set_int_max_str_digits`、`pypyjit.set_param` を無効化し、`from __future__ import annotations` を取り除きます。
-- `warnings.warn()` を無効化します。引数に関数呼び出しなどがある場合は、その評価を残します。
-- 組み込みの `exit()` と `quit()` を変換します。`exit(print("Yes"))` では引数を先に評価し、終了コード 0 で停止します。
-- `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、整数の `bit_count()` と `bit_length()` に互換実装を追加します。`isqrt` は平方根の近似値を整数演算で補正し、ビット数の計算には Codon の組み込み命令を使います。
-- `a, b = map(int, input().split())`、`t, *rest = ms()` のような代入を変換します。`tuple(map(...))` などの要素数をループの展開先や利用箇所から推定できる場合は、長さを実行時に検査して固定長タプルを作ります。`print(*values)` はリストやイテレータを出力できる形に変換します。
-- 整数の `array.array` と一部の `bytearray` を整数リストに置き換えます。バイナリ標準入力を添字やループで読む場合は、ASCII 文字を整数に変換します。リストへの置き換えでメモリ使用量が増える場合があります。
-- 3 引数の整数 `pow(a, b, m)` では、指数が非負で `1 <= m <= 3037000500` なら Codon の 64 ビット版を使い、それ以外では 128 ビットの中間値を使います。負の指数には拡張ユークリッドの互除法で求めた逆元を使います。大きな法を使うローリングハッシュなど、一部の積の剰余にも 128 ビットの中間値を使います。
-- インスタンス属性を初期化する `__init__(s, ...)` などの第1引数を、Codon が型を推論できる `self` に変更します。動的な名前参照や引数名の衝突がある場合は手動で確認してください。
-- クラスの `__slots__`、クラス定数、空リストの初期化、再定義前のクラスを別名で保存する処理などを、利用箇所に応じて変換します。引数や戻り値の型注釈は、イテレータを渡す場合や `None` を返す場合に調整します。
-- 固定個数の引数を取り、値を返すトップレベルの関数で使う `@functools.cache` と `@functools.lru_cache(maxsize=None)` を、辞書でメモ化する形に変換します。
-- 参照されないトップレベルの `defaultdict(list)` 初期化を取り除きます。使用しているものは、Codon がキーやリスト要素の型を推論できるように使い方や型注釈を確認してください。
-- トップレベルの関数の `str` 引数にリストを渡す呼び出しがあり、リストであることを代入や単純な入力関数の戻り値から確認できる場合は、その注釈を取り除きます。
-- 単一の `TypeVar` が直後のクラスの `Generic[T]` とメソッドの型注釈にだけ使われる場合、該当する注釈を外して Codon の型推論を使います。
-- `list[list[int]]` などの引数を `list(zip(*rows))` で転置する場合、各列をリストで返します。`tuple(dict.fromkeys(...))` もリストに変換するため、辞書のキーにするなどタプルが必要な場合は調整してください。
-- コンストラクタの `mod` の既定値と、それを保存した属性も積の剰余の変換に使います。積を 1 で初期化し、ループ先頭で乗算して上限を超えたらすぐ定数を返す形では、整数の積を 128 ビットで比較します。上限以下の積は 64 ビットに収まる必要があります。
-
-## 手動で確認する箇所
-
-- 型ヒントは原則として維持します。Codon が型を推論できない箇所は、コンパイル診断に沿って型注釈やデータ構造を調整してください。
-- Codon の `int` は符号付き 64 ビットです。一部の大きな定数は行番号付きで警告します。入力値や途中計算の範囲は、問題の制約から確認してください。[Codon の言語仕様](https://docs.exaloop.io/codon/general/differences/)
-- 標準入力の変換は ASCII と LF 改行を想定しています。バイナリ処理、深い再帰、サイズ上限付きの `lru_cache`、`cache_clear()` などのキャッシュ操作、負指数の 2 引数の整数 `pow` は個別に確認してください。
-- モジュールの別名はトップレベルの `import` を基に解決します。再代入や同名のローカル変数で参照先が曖昧な箇所は手動変換の対象です。外部ライブラリや別ファイルのコードは依存先ごとに対応してください。
-
-## Library Checker ベンチマーク
-
-隣にある `competitive-programming-library` の生成済み提出コードを直接読み込みます。個別に実行する場合は、ファイル名から `.test.py` を除いた名前を指定します。
-
-```sh
-python3 -m benchmarks.run --library-checker ../competitive-programming-library/library-checker-submitcode -j 4
-python3 -m benchmarks.run --library-checker ../competitive-programming-library/library-checker-submitcode suffixarray jump_on_tree
-```
-
-各提出の先頭にある問題 URL から、[Library Checker の公式入力例](https://github.com/yosupo06/library-checker-problems/tree/6a94d97d96c5857de0c4b2a96ff85b49062ce9d3) を収録した [library_checker_inputs.json](benchmarks/library_checker_inputs.json) の入力を選びます。複数の正解がある問題も含め、各入力で変換前の PyPy と変換後の Codon の標準出力をバイト単位で比較します。
-
-[検証した提出コード](https://github.com/yu-0811/competitive-programming-library/tree/74601ead16fa9c8982561089286cab8462919875/library-checker-submitcode) は38問53本です。公式入力例65件を各実装に適用すると計87ケースになります。ビルド失敗や出力の不一致は `FAIL` と表示し、終了コード 1 を返します。
-
-Codon 0.19.3 でビルドに手動対応が必要な提出も集計に含めています。
-
-- `double_ended_priority_queue_tuple_heap` は値の型が混在する辞書と、要素数が異なるタプルを使うヒープを扱います。
-- `bipartitematching` は空の隣接リストに後から辺オブジェクトを追加するため、要素型の指定が必要です。
-- `lca_euler_tour` と `vertex_add_path_sum_euler_tour` は、複数のメソッドで初期化する属性の型を指定する必要があります。
-
-## AtCoder ベンチマーク
-
-```sh
-python3 -m benchmarks.run
-python3 -m benchmarks.run abc275_d abc305_e
-```
-
-独立に作成した21問の Python 解答を変換し、Codon 0.19.3 のリリースビルドで実行します。AtCoder の公式サンプル56件と、各問題の制約や境界を確認する追加ケース21件があります。まず PyPy の出力を期待値と照合し、次に Codon の標準出力を PyPy の標準出力とバイト単位で比較します。[ABC275 D](https://atcoder.jp/contests/abc275/tasks/abc275_d)、[ABC305 E](https://atcoder.jp/contests/abc305/tasks/abc305_e)、[ABC370 D](https://atcoder.jp/contests/abc370/tasks/abc370_d)
-
-### YuuuT の AC 提出100件
-
-```sh
-python3 -m benchmarks.run --yuuut -j 4
-python3 -m benchmarks.run --yuuut abc484_d_81392732
-```
-
-2026年12月12日に [AtCoder Problems API](https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions?user=YuuuT&from_second=1782864000) から取得した [提出一覧](benchmarks/yuuut/submissions.json) の先頭100件は、全言語の直近の AC です。Python 70件、C++ 30件だったため、さらに Python の AC を30件さかのぼって収録しました。変換対象は Python の直近100件（PyPy 99件、CPython 1件）です。同じ問題への別提出も提出 ID ごとに検証します。
-
-[提出コード](benchmarks/yuuut/solutions) は本人がブラウザで取得した本文です。API の `length` は提出時の値で、保存した本文のバイト数と異なる場合があります。33コンテストの問題一覧から取得した [公式入力例](benchmarks/yuuut/inputs.json) は92問209件で、各提出に適用すると計228ケースです。実行時の通信はありません。各入力で元のコードを PyPy で実行し、変換後の Codon の標準出力とバイト単位で比較します。
-
-Codon 0.19.3 では自動変換で96件・219ケースの出力が一致しました。以下の4件はビルドに失敗します。これらも集計に含めるため、全件実行では `FAIL` が表示され終了コードは 1 になります。
-
-| 提出 | ビルドに失敗する原因 |
+| オプション | 説明 |
 | --- | --- |
-| [ABC487 B](https://atcoder.jp/contests/abc487/submissions/81271380) | 除算で変数の型が整数から浮動小数点数に変わる |
-| [ABC483 C](https://atcoder.jp/contests/abc483/submissions/80725586) | 同じ辞書に異なるクラスを格納している |
-| [ABC481 F](https://atcoder.jp/contests/abc481/submissions/80390605)・[別実装](https://atcoder.jp/contests/abc481/submissions/80390616) | 空の初期値からヒープの要素型やタプルの長さを推論できない |
+| `-o`, `--output FILE` | 変換結果の出力先ファイル（省略時は標準出力） |
+| `--check` | 変換後のコードを Codon でリリースビルドして確認する |
+| `--test-input FILE` | 指定した入力ファイルで PyPy と Codon の標準出力を比較する（複数指定可） |
+| `--codon PATH` | 使用する `codon` コマンドのパス（既定: `codon`） |
+| `--pypy PATH` | 使用する `pypy3` コマンドのパス（既定: `pypy3`） |
+| `--timeout SEC` | コンパイル・実行ごとのタイムアウト秒数（既定: `30`） |
+
+---
+
+## 主に自動変換される内容
+
+- 標準入力: `sys.stdin.readline` / `sys.stdin.read` / `sys.stdin.buffer` の変換と、整数列読み込みの高速化
+- 実行環境向けの設定: `sys.setrecursionlimit`、`sys.set_int_max_str_digits`、`pypyjit.set_param`、`from __future__ import annotations`、`warnings.warn` の無効化・除去
+- 終了処理: `exit()` / `quit()` の変換
+- 未実装の標準機能: `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、`int.bit_count()`、`int.bit_length()` の互換実装の追加
+- べき乗剰余: 3 引数 `pow(a, b, m)` のオーバーフロー対策および負の指数（逆元）対応
+- メモ化再帰: `@functools.cache` / `@functools.lru_cache(maxsize=None)` の変換
+- 構文・データ構造: `map(...)` のアンパック、`print(*values)`、整数 `array.array` / 一部 `bytearray`、クラス定義周りの調整
+
+変換後のコードの冒頭には元の Python コード全文がコメントとして残ります。
+
+---
+
+## 手動で調整が必要になりやすい箇所
+
+変換後のコードでコンパイルエラーや WA が出る場合は、以下を確認してください。
+
+- 64 ビット整数の制限: Codon の `int` は符号付き 64 ビットです。多倍長整数が必要な計算やオーバーフローには注意してください。大きな定数の一部は変換時に警告が出ます。参考: [Codon の言語仕様](https://docs.exaloop.io/codon/general/differences/)
+- 型推論できないコード: 空のリストやヒープ、異なる型を混在させた辞書・リスト・タプル、同じ変数の型が途中で変わる処理（例: `int` 変数への `/` 除算の再代入）などは、エラー箇所に合わせて型注釈や書き方を調整してください。
+- その他: 標準入力の変換は ASCII 文字・LF 改行を想定しています。バイナリデータの処理、深い再帰、サイズ上限付きの `lru_cache`、`cache_clear()` などのキャッシュ操作、外部ライブラリを使うコードは個別に確認してください。

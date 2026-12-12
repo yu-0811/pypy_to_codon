@@ -242,6 +242,43 @@ def other(read):
         self.assertIn("pending = map(int, read().split())", body)
         self.assertIn("return list(map(int, read().split()))", body)
 
+    def test_fuses_simple_input_helpers_only_at_eager_call_sites(self):
+        source = '''import sys
+def input(): return sys.stdin.readline().rstrip()
+def ms(): return map(int, input().split())
+def li(): return list(map(int, input().split()))
+pending = ms()
+a, b = ms()
+first, *tail = ms()
+items = list(ms())
+rows = [tuple(ms()) for _ in range(2)]
+for x, y in rows: print(x, y)
+'''
+        body = converted_body(convert_source(source)[0])
+        line = 'next(sys.stdin._iter(), "")'
+        self.assertIn("pending = ms()", body)
+        self.assertIn("def ms(): return map(int, input().split())", body)
+        self.assertIn(f"a, b = _p2c_input_ints({line}, 2)", body)
+        self.assertIn(f"rows = [_p2c_input_ints({line}, 2) for", body)
+        for prefix in ("def li(): return", "first, *tail =", "items ="):
+            self.assertIn(f"{prefix} _p2c_input_ints({line})", body)
+        self.assertNotIn("_p2c_unpack", body)
+
+    def test_does_not_inline_input_helpers_that_change_the_read(self):
+        for definition in (
+            'def read(): return sys.stdin.readline().rstrip("0")',
+            'def read(): return sys.stdin.readline(8)',
+            'def read(): print("reading"); return input()',
+            'def read(stream=sys.stdin): return stream.readline()',
+            'def read(): return "1 2"',
+            'def read(): return input("prompt")',
+        ):
+            with self.subTest(definition=definition):
+                source = f"import sys\n{definition}\ndef ms(): return map(int, read().split())\na, b = ms()\n"
+                body = converted_body(convert_source(source)[0])
+                self.assertIn("a, b = _p2c_unpack(ms(), 2)", body)
+                self.assertNotIn("_p2c_input_ints", body)
+
     def test_constructor_and_buffer_edits_compose_with_modulo(self):
         source = '''import sys
 mod = 998244353
@@ -389,6 +426,31 @@ print(list(map(int, read().split())))
 '''
         data = (b"original\n\t+123   -42\r\n-01\v0\f2  04\n1\n1 2 3\n1 z\n\n"
                 b"9223372036854775807 -9223372036854775808")
+        result = self.run_cli(source, data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_input_helpers_preserve_lazy_reads_and_fixed_tuple_boundaries(self):
+        source = '''from sys import stdin
+def line(): return stdin.readline().strip()
+def ints(): return map(int, line().split())
+pending = ints()
+one, = ints()
+rows = [tuple(ints()) for _ in range(2)]
+for x, y in rows:
+    print(x, y)
+print(one, next(pending))
+first, *rest = ints()
+print(first, rest)
+for _ in range(3):
+    try:
+        a, b = ints()
+    except ValueError:
+        print("invalid")
+    else:
+        print(a, b)
+'''
+        data = (b"7 invalid\n+123\n  -9223372036854775808\t9223372036854775807 \r\n"
+                b"0 00000000000000000001\n4 5 6\n1\n2 3 4\n5 -")
         result = self.run_cli(source, data)
         self.assertEqual(result.returncode, 0, result.stderr)
 

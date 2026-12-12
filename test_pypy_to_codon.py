@@ -138,6 +138,45 @@ print(math.gcd(6, 4))
         converted, warnings = convert_source(source)
         self.assertEqual((converted_body(converted), warnings), (source, []))
 
+    def test_leaves_ambiguous_arrays_and_tuple_widths_alone(self):
+        source = '''from array import array
+items = array("d", [1.5])
+rows = [tuple(map(int, line.split())) for line in input().split(";")]
+for a, b in rows: print(a)
+for a, b, c in rows: print(c)
+'''
+        converted, warnings = convert_source(source)
+        self.assertEqual((converted_body(converted), warnings), (source, []))
+
+    def test_only_fuses_eager_integer_reads_from_known_streams(self):
+        source = '''import sys
+def solve():
+    read = sys.stdin.readline
+    a, b = map(int, read().split())
+    pending = map(int, read().split())
+    return a, b, pending
+def other(read):
+    return list(map(int, read().split()))
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn('a, b = _p2c_input_ints(next(sys.stdin._iter(), ""), 2)', body)
+        self.assertIn("pending = map(int, read().split())", body)
+        self.assertIn("return list(map(int, read().split()))", body)
+
+    def test_constructor_and_buffer_edits_compose_with_modulo(self):
+        source = '''import sys
+mod = 998244353
+class Counter:
+    def __init__(s, x):
+        s.value = s.normalize(x) % mod
+data = sys.stdin.buffer.read()
+print(data[0] % mod)
+'''
+        converted, _ = convert_source(source)
+        ast.parse(converted)
+        self.assertIn("self.normalize(x)", converted_body(converted))
+        self.assertIn("ord(data[0])", converted_body(converted))
+
 
 @unittest.skipUnless(shutil.which("codon") and shutil.which("pypy3"), "requires Codon and PyPy")
 class VerificationTest(unittest.TestCase):
@@ -173,6 +212,74 @@ print(x.bit_count(), x.bit_length())
         result = self.run_cli(source, b"hello\n1 2 3", b"foo\n" + b"42 " * 24000)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr.count("標準出力が一致"), 2)
+
+    def test_modular_inverse_large_products_and_signed_remainders(self):
+        source = '''mod = (1 << 61) - 1
+for a, b, m in [(3, -1, 10), (3, -2, -11), (-2, 7, 13), (0, 0, 1), (7, 9999, mod)]:
+    x = pow(a, b, m)
+    print(x, x * x % m)
+u, v = mod - 2, mod - 3
+print((1 - u * v) % mod)
+offset, step = -7, 3
+offset %= step
+print(offset)
+values = [1000000000] * 10
+print(sum(values[:]) * sum(values[:]) % mod)
+try:
+    print(pow(6, -1, 9))
+except ValueError:
+    print("no inverse")
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_integer_buffers_and_fixed_and_variable_width_input(self):
+        source = '''import sys
+from array import array
+read = sys.stdin.buffer.readline
+rows = [tuple(map(int, read().split())) for _ in range(2)]
+for a, b in rows:
+    print(a, b)
+first, *tail = map(int, read().split())
+print(first, array("I", tail)[0])
+flags = bytearray(read().strip())
+flags[::2] = bytes(2)
+print(*flags)
+'''
+        result = self.run_cli(source, b"1 2\n-1 3\n3 5 7\n1010\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_integer_input_preserves_whitespace_errors_and_read_order(self):
+        source = '''from sys import stdin
+read = stdin.buffer.readline
+first = read().decode()
+x, y = map(int, read().split())
+a, *b = map(int, read().split())
+print(first.strip(), x, y, a, b)
+for _ in range(3):
+    try:
+        u, v = map(int, read().split())
+    except ValueError:
+        print("invalid")
+    else:
+        print(u, v)
+print(list(map(int, read().split())))
+print(list(map(int, read().split())))
+'''
+        data = (b"original\n\t+123   -42\r\n-01\v0\f2  04\n1\n1 2 3\n1 z\n\n"
+                b"9223372036854775807 -9223372036854775808")
+        result = self.run_cli(source, data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_integer_fast_paths_near_rounding_and_overflow_boundaries(self):
+        source = '''from math import isqrt
+for n in (0, 1, 2, 3, 4, 9007199254740993, 9223372030926249000, 9223372030926249001, 9223372036854775807):
+    print(isqrt(n), n.bit_length(), (-n).bit_count())
+for m in (1, 3037000500, 3037000501):
+    print(pow(1 - m, 2, m), pow(-9, 3, m), pow(-9, 0, m))
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_mismatch_fails_with_generated_source_available(self):
         result = self.run_cli('print(b"abc"[0])\n', b"")

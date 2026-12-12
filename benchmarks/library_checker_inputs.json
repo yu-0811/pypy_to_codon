@@ -1,0 +1,143 @@
+{
+  "assignment": [
+    "3\n4 3 5\n3 5 9\n4 1 4\n"
+  ],
+  "binomial_coefficient_prime_mod": [
+    "3 10007\n4 2\n5 4\n100 50\n",
+    "4 2\n0 0\n0 1\n1 1\n1 0\n"
+  ],
+  "bipartitematching": [
+    "4 4 7\n1 1\n2 2\n0 0\n3 1\n1 2\n2 0\n3 2\n"
+  ],
+  "bitwise_and_convolution": [
+    "3\n1 2 3 4 5 6 7 8\n9 10 11 12 13 14 15 16\n"
+  ],
+  "cartesian_tree": [
+    "3\n1 0 2\n",
+    "11\n9 3 7 1 8 12 10 20 15 18 5\n"
+  ],
+  "convolution_mod": [
+    "4 5\n1 2 3 4\n5 6 7 8 9\n",
+    "1 1\n10000000\n10000000\n"
+  ],
+  "cycle_detection_undirected": [
+    "6 6\n0 2\n0 3\n4 2\n3 1\n2 1\n2 5\n",
+    "10 1\n3 3\n",
+    "10 3\n3 5\n3 5\n5 3\n",
+    "6 5\n0 3\n2 0\n1 3\n3 5\n4 2\n",
+    "6 0\n"
+  ],
+  "deque": [
+    "11\n0 2\n1 5\n0 3\n4 0\n4 1\n4 2\n2\n4 0\n4 1\n3\n4 0\n"
+  ],
+  "double_ended_priority_queue": [
+    "4 10\n-3 0 1 3\n0 3\n2\n2\n0 -2\n0 1\n1\n1\n2\n1\n2\n"
+  ],
+  "enumerate_primes": [
+    "100 3 1\n"
+  ],
+  "gcd_convolution": [
+    "6\n1 2 3 4 5 6\n6 5 4 3 2 1\n"
+  ],
+  "jump_on_tree": [
+    "8 13\n0 1\n1 2\n2 3\n1 4\n4 7\n1 5\n2 6\n5 5 0\n5 5 1\n4 3 0\n4 3 1\n4 3 2\n4 3 3\n4 3 4\n6 7 0\n6 7 1\n6 7 2\n6 7 3\n6 7 4\n6 7 5\n"
+  ],
+  "lca": [
+    "5 5\n0 0 2 2\n0 1\n0 4\n1 2\n2 3\n3 4\n"
+  ],
+  "longest_common_substring": [
+    "abcdef\nabcxdef\n",
+    "aaa\nbbbb\n",
+    "abcabcabc\ncabcabcab\n",
+    "aaa\naaaaa\n"
+  ],
+  "matrix_product": [
+    "2 2 2\n1 1\n1 0\n5 2\n3 1\n",
+    "1 2 3\n1 2\n3 4 5\n6 7 8\n",
+    "1 1 1\n123456\n789012\n"
+  ],
+  "number_of_substrings": [
+    "abcbcba\n",
+    "mississippi\n",
+    "ababacaca\n",
+    "aaaaa\n"
+  ],
+  "ordered_set": [
+    "3 17\n10 20 30\n2 1\n2 2\n2 3\n3 19\n3 20\n3 21\n4 19\n4 20\n4 21\n0 0\n2 1\n0 0\n2 1\n1 0\n2 1\n1 0\n2 1\n",
+    "0 4\n\n2 1\n3 1\n4 1\n5 1\n"
+  ],
+  "point_add_range_sum": [
+    "5 5\n1 2 3 4 5\n1 0 5\n1 2 4\n0 3 10\n1 0 5\n1 0 3\n"
+  ],
+  "point_set_range_composite": [
+    "5 5\n1 2\n3 4\n5 6\n7 8\n9 10\n1 0 5 11\n1 2 4 12\n0 1 13 14\n1 0 4 15\n1 2 5 16\n"
+  ],
+  "pow_of_matrix": [
+    "2 7\n0 1\n1 1\n",
+    "3 0\n0 0 0\n0 0 0\n0 0 0\n",
+    "3 1000000000000000000\n1 2 3\n4 5 6\n7 8 9\n"
+  ],
+  "predecessor_problem": [
+    "6 9\n010101\n3 3\n4 3\n4 0\n0 4\n1 3\n2 4\n2 3\n3 3\n4 3\n"
+  ],
+  "primality_test": [
+    "6\n1\n2\n3\n4\n998244353\n1000000000000000000\n"
+  ],
+  "range_affine_range_sum": [
+    "5 7\n1 2 3 4 5\n1 0 5\n0 2 4 100 101\n1 0 3\n0 1 3 102 103\n1 2 5\n0 2 5 104 105\n1 0 5\n"
+  ],
+  "scc": [
+    "6 7\n1 4\n5 2\n3 0\n5 5\n4 1\n0 3\n4 2\n"
+  ],
+  "shortest_path": [
+    "5 7 2 3\n0 3 5\n0 4 3\n2 4 2\n4 3 10\n4 0 7\n2 1 5\n1 0 1\n",
+    "2 1 0 1\n1 0 10\n"
+  ],
+  "sort_points_by_argument": [
+    "8\n1 0\n0 0\n-1 0\n0 1\n0 -1\n1 1\n2 2\n-10 -1\n"
+  ],
+  "static_range_frequency": [
+    "5 3\n3 7 1 2 1\n1 5 1\n3 3 0\n0 4 3\n"
+  ],
+  "static_range_inversions_query": [
+    "4 2\n4 1 4 0\n1 3\n0 4\n"
+  ],
+  "static_range_sum": [
+    "5 5\n1 10 100 1000 10000\n2 3\n0 3\n2 5\n3 4\n0 5\n"
+  ],
+  "staticrmq": [
+    "4 10\n2 10 1 100\n0 1\n0 2\n0 3\n0 4\n1 2\n1 3\n1 4\n2 3\n2 4\n3 4\n"
+  ],
+  "suffixarray": [
+    "abcbcba\n",
+    "mississippi\n",
+    "ababacaca\n",
+    "aaaaa\n"
+  ],
+  "tree_path_composite_sum": [
+    "8\n1 2 3 4 5 6 7 8\n0 1 10 1\n1 2 10 1\n0 3 10 1\n0 4 10 0\n0 5 10 1\n5 6 10 0\n6 7 10 1\n",
+    "3\n1 100 10000\n0 1 100000 0\n1 2 100000 0\n"
+  ],
+  "two_sat": [
+    "p cnf 5 6\n1 2 0\n-3 -1 0\n-4 -3 0\n2 -5 0\n5 -2 0\n1 4 0\n",
+    "p cnf 2 4\n1 2 0\n1 -2 0\n-1 2 0\n-1 -2 0\n"
+  ],
+  "unionfind": [
+    "4 7\n1 0 1\n0 0 1\n0 2 3\n1 0 1\n1 1 2\n0 0 2\n1 1 3\n"
+  ],
+  "unionfind_with_potential": [
+    "4 10\n0 1 0 9\n1 0 2\n0 2 1 90\n0 2 0 99\n0 0 2 123\n0 3 1 990\n1 0 2\n1 2 0\n1 3 0\n1 1 1\n"
+  ],
+  "vertex_add_path_sum": [
+    "5 5\n1 10 100 1000 10000\n0 1\n1 2\n2 3\n1 4\n1 0 3\n1 2 4\n0 1 100000\n1 1 3\n1 3 2\n"
+  ],
+  "vertex_add_subtree_sum": [
+    "5 5\n1 10 100 1000 10000\n0 1 2 2\n1 1\n1 2\n0 1 100000\n1 0\n1 3\n"
+  ],
+  "zalgorithm": [
+    "abcbcba\n",
+    "mississippi\n",
+    "ababacaca\n",
+    "aaaaa\n"
+  ]
+}

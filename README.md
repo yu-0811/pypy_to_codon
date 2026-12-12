@@ -37,12 +37,16 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 
 - `sys.stdin.readline` と `sys.stdin.read` を、パイプ入力にも対応する処理に置き換えます。`input = sys.stdin.readline`、トップレベルの `import sys as s` や `from sys import stdin` も扱います。
 - `sys.stdin.buffer` を Codon の文字列ストリームに変換します。`map(int, sys.stdin.buffer.read().split())` のような ASCII 数値入力を想定しています。変換対象の読み込み直後にある `.decode()` と `.decode("utf-8")` は取り除きます。
+- `a, b = map(int, input().split())` や `list(map(int, readline().split()))` のように整数列をすぐに展開する場合は、入力文字列から整数を直接読み取ります。標準入力の `readline()` だと判定できる場合は、Codon の行バッファをその場で読み取ってコピーを省きます。
 - `sys.setrecursionlimit`、`sys.set_int_max_str_digits`、`pypyjit.set_param` を無効化し、`from __future__ import annotations` を取り除きます。
 - `warnings.warn()` を無効化します。引数に関数呼び出しなどがある場合は、その評価を残します。
 - 組み込みの `exit()` と `quit()` を変換します。`exit(print("Yes"))` では引数を先に評価し、終了コード 0 で停止します。
-- `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、整数の `bit_count()` と `bit_length()` に互換実装を追加します。
-- `a, b = map(int, input().split())` のようにイテレータを固定個数の変数へ展開する代入を変換します。単純な入力ヘルパーがイテレータを返す場合の `a, b = ms()` も扱います。`print(*values)` はリストやイテレータを出力できる形に変換します。
+- `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、整数の `bit_count()` と `bit_length()` に互換実装を追加します。`isqrt` は平方根の近似値を整数演算で補正し、ビット数の計算には Codon の組み込み命令を使います。
+- `a, b = map(int, input().split())`、`t, *rest = ms()` のような代入を変換します。`tuple(map(...))` などの要素数をループの展開先や利用箇所から推定できる場合は、長さを実行時に検査して固定長タプルを作ります。`print(*values)` はリストやイテレータを出力できる形に変換します。
+- 整数の `array.array` と一部の `bytearray` を整数リストに置き換えます。バイナリ標準入力を添字やループで読む場合は、ASCII 文字を整数に変換します。リストへの置き換えでメモリ使用量が増える場合があります。
+- 3 引数の整数 `pow(a, b, m)` では、指数が非負で `1 <= m <= 3037000500` なら Codon の 64 ビット版を使い、それ以外では 128 ビットの中間値を使います。負の指数には拡張ユークリッドの互除法で求めた逆元を使います。大きな法を使うローリングハッシュなど、一部の積の剰余にも 128 ビットの中間値を使います。
 - インスタンス属性を初期化する `__init__(s, ...)` などの第1引数を、Codon が型を推論できる `self` に変更します。動的な名前参照や引数名の衝突がある場合は手動で確認してください。
+- クラスの `__slots__`、クラス定数、空リストの初期化、再定義前のクラスを別名で保存する処理などを、利用箇所に応じて変換します。引数や戻り値の型注釈は、イテレータを渡す場合や `None` を返す場合に調整します。
 - 固定個数の引数を取り、値を返すトップレベルの関数で使う `@functools.cache` と `@functools.lru_cache(maxsize=None)` を、辞書でメモ化する形に変換します。
 - 参照されないトップレベルの `defaultdict(list)` 初期化を取り除きます。使用しているものは、Codon がキーやリスト要素の型を推論できるように使い方や型注釈を確認してください。
 - トップレベルの関数の `str` 引数にリストを渡す呼び出しがあり、リストであることを代入や単純な入力関数の戻り値から確認できる場合は、その注釈を取り除きます。
@@ -51,8 +55,27 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 
 - 型ヒントは原則として維持します。Codon が型を推論できない箇所は、コンパイル診断に沿って型注釈やデータ構造を調整してください。
 - Codon の `int` は符号付き 64 ビットです。一部の大きな定数は行番号付きで警告します。入力値や途中計算の範囲は、問題の制約から確認してください。[Codon の言語仕様](https://docs.exaloop.io/codon/general/differences/)
-- 標準入力の変換は ASCII と LF 改行を想定しています。`bytes` の添字アクセスやバイナリ処理、深い再帰、サイズ上限付きの `lru_cache`、`cache_clear()` などのキャッシュ操作、負指数の整数 `pow` は個別に確認してください。
+- 標準入力の変換は ASCII と LF 改行を想定しています。バイナリ処理、深い再帰、サイズ上限付きの `lru_cache`、`cache_clear()` などのキャッシュ操作、負指数の 2 引数の整数 `pow` は個別に確認してください。
 - モジュールの別名はトップレベルの `import` を基に解決します。再代入や同名のローカル変数で参照先が曖昧な箇所は手動変換の対象です。外部ライブラリや別ファイルのコードは依存先ごとに対応してください。
+
+## Library Checker ベンチマーク
+
+隣にある `competitive-programming-library` の生成済み提出コードを直接読み込みます。個別に実行する場合は、ファイル名から `.test.py` を除いた名前を指定します。
+
+```sh
+python3 -m benchmarks.run --library-checker ../competitive-programming-library/library-checker-submitcode -j 4
+python3 -m benchmarks.run --library-checker ../competitive-programming-library/library-checker-submitcode suffixarray jump_on_tree
+```
+
+各提出の先頭にある問題 URL から、[Library Checker の公式入力例](https://github.com/yosupo06/library-checker-problems/tree/6a94d97d96c5857de0c4b2a96ff85b49062ce9d3) を収録した [library_checker_inputs.json](benchmarks/library_checker_inputs.json) の入力を選びます。複数の正解がある問題も含め、各入力で変換前の PyPy と変換後の Codon の標準出力をバイト単位で比較します。
+
+[検証した提出コード](https://github.com/yu-0811/competitive-programming-library/tree/74601ead16fa9c8982561089286cab8462919875/library-checker-submitcode) は38問53本です。公式入力例65件を各実装に適用すると計87ケースになります。ビルド失敗や出力の不一致は `FAIL` と表示し、終了コード 1 を返します。
+
+Codon 0.19.3 でビルドに手動対応が必要な提出も集計に含めています。
+
+- `double_ended_priority_queue_tuple_heap` は値の型が混在する辞書と、要素数が異なるタプルを使うヒープを扱います。
+- `bipartitematching` は空の隣接リストに後から辺オブジェクトを追加するため、要素型の指定が必要です。
+- `lca_euler_tour` と `vertex_add_path_sum_euler_tour` は、複数のメソッドで初期化する属性の型を指定する必要があります。
 
 ## AtCoder ベンチマーク
 

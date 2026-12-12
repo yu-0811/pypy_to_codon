@@ -1,4 +1,4 @@
-"""Convert independent AtCoder submissions and check them against judge samples."""
+"""Compare converted AtCoder or Library Checker submissions with PyPy."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -24,8 +24,7 @@ def run(command, data=b""):
     return result.stdout
 
 
-def check(task, cases, pypy, codon, work):
-    original = ROOT / "solutions" / f"{task}.py"
+def check(task, original, cases, pypy, codon, work):
     with TemporaryDirectory(dir=work, prefix=f"{task}-") as directory:
         temporary = Path(directory)
         converted = temporary / f"{task}.py"
@@ -34,7 +33,7 @@ def check(task, cases, pypy, codon, work):
         expected_outputs = []
         for number, (label, data, expected) in enumerate(cases, 1):
             actual = run([pypy, str(original)], data)
-            if actual.split() != expected.split():
+            if expected is not None and actual.split() != expected.split():
                 raise ValueError(f"{label} {number}: PyPy output {actual[:200]!r}, expected {expected[:200]!r}")
             expected_outputs.append(actual)
         run([codon, "build", "--release", "--color=false", "-o", str(executable), str(converted)])
@@ -44,18 +43,47 @@ def check(task, cases, pypy, codon, work):
                 raise ValueError(f"{label} {number}: Codon output {actual[:200]!r}, PyPy output {expected[:200]!r}")
 
 
+def library_checker_tasks(directory):
+    inputs = json.loads((ROOT / "library_checker_inputs.json").read_text(encoding="utf-8"))
+    tasks = {}
+    for source in sorted(directory.resolve().glob("*/*.test.py")):
+        with source.open(encoding="utf-8") as stream:
+            header = stream.readline().strip()
+        problem = header.removeprefix("# verification-helper: PROBLEM https://judge.yosupo.jp/problem/")
+        task = source.name.removesuffix(".test.py")
+        if task in tasks:
+            raise ValueError(f"duplicate submission ID: {task}")
+        if not inputs.get(problem):
+            raise ValueError(f"{source}: missing Library Checker samples for {problem}")
+        tasks[task] = source, [("example", data.encode(), None) for data in inputs[problem]]
+    if not tasks:
+        raise ValueError(f"{directory}: no */*.test.py submissions found")
+    return tasks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tasks", nargs="*", help="task IDs to check, default is all tasks")
     parser.add_argument("-j", "--jobs", type=int, default=2, help="number of concurrent builds")
     parser.add_argument("--pypy", default="pypy3", help="PyPy executable")
     parser.add_argument("--codon", default="codon", help="Codon executable")
+    parser.add_argument("--library-checker", type=Path, metavar="DIR",
+                        help="check submissions in library-checker-submitcode using official example inputs")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    samples = json.loads((ROOT / "samples.json").read_text(encoding="utf-8"))
-    tasks = list(dict.fromkeys(args.tasks or samples))
-    unknown = sorted(set(tasks) - samples.keys())
+    if args.library_checker:
+        try:
+            submissions = library_checker_tasks(args.library_checker)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+    else:
+        samples = json.loads((ROOT / "samples.json").read_text(encoding="utf-8"))
+        submissions = {task: (ROOT / "solutions" / f"{task}.py",
+                              [("sample", case["input"].encode(), case["output"].encode()) for case in cases])
+                       for task, cases in samples.items()}
+    tasks = list(dict.fromkeys(args.tasks or submissions))
+    unknown = sorted(set(tasks) - submissions.keys())
     if unknown:
         parser.error(f"unknown tasks: {', '.join(unknown)}")
     if not tasks:
@@ -66,10 +94,11 @@ def main():
     with TemporaryDirectory(prefix="pypy-codon-benchmark-") as work, ThreadPoolExecutor(args.jobs) as pool:
         futures = {}
         for task in tasks:
-            cases = [("sample", sample["input"].encode(), sample["output"].encode()) for sample in samples[task]]
-            boundary_input, boundary_output = BOUNDARIES[task]()
-            cases.append(("boundary", boundary_input.encode(), boundary_output.encode()))
-            futures[pool.submit(check, task, cases, pypy, codon, work)] = (task, len(cases))
+            original, cases = submissions[task]
+            if not args.library_checker:
+                boundary_input, boundary_output = BOUNDARIES[task]()
+                cases.append(("boundary", boundary_input.encode(), boundary_output.encode()))
+            futures[pool.submit(check, task, original, cases, pypy, codon, work)] = (task, len(cases))
         for future in as_completed(futures):
             task, count = futures[future]
             try:

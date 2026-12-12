@@ -100,6 +100,19 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 | `--pypy PATH` | 使用する `pypy3` コマンドのパス（既定: `pypy3`） |
 | `--timeout SEC` | コンパイル・実行ごとのタイムアウト秒数（既定: `30`） |
 
+### 提出コードで変換を検証する
+
+リポジトリのルートから実行します。ファイル名から拡張子を除いた名前を指定すると、その提出だけを検証できます。
+
+```sh
+python3 -m benchmarks.run --yuuut -j 4
+python3 -m benchmarks.run --yuuut abc437_f_71854452
+```
+
+`benchmarks/yuuut/solutions/<問題ID>_<提出ID>.py` と、`benchmarks/yuuut/inputs.json` の対応する入力を使います。通常は PyPy と変換後の標準出力をバイト単位で比較します。`class SortedSet[T]` などの型パラメータ構文を含む提出は、ベンチマークを起動した Python で元コードを実行します。この構文の検証には Python 3.14 を使用しました。
+
+ABC422 E は乱数によって複数の正答があり、直線の係数が異なる場合も過半数の点を通るかを検証します。ABC466 C は対話例の応答を順に入力します。AHC063 A は小さな自作入力で出力を比較し、スコアは評価しません。
+
 ---
 
 ## 主に自動変換される内容
@@ -107,7 +120,7 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 - 標準入力: `sys.stdin.readline` / `sys.stdin.read` / `sys.stdin.buffer` の変換と、整数列読み込みの高速化
 - 実行環境向けの設定: `sys.setrecursionlimit`、`sys.set_int_max_str_digits`、`pypyjit.set_param`、`from __future__ import annotations`、`warnings.warn` の無効化・除去
 - 終了処理: `exit()` / `quit()` の変換
-- 未実装の標準機能: `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、`int.bit_count()`、`int.bit_length()` の互換実装の追加
+- 未実装の標準機能: `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、`functools.cmp_to_key`、`int.bit_count()`、`int.bit_length()` の互換実装の追加
 - べき乗剰余: 3 引数 `pow(a, b, m)` のオーバーフロー対策および負の指数（逆元）対応
 - メモ化再帰: `@functools.cache` / `@functools.lru_cache(maxsize=None)` の変換
 - 構文・データ構造: `map(...)` のアンパック、`print(*values)`、整数 `array.array` / 一部 `bytearray`、クラス定義周りの調整

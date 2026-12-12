@@ -35,6 +35,22 @@ DECIMAL = '''
 '''
 
 SHIMS = {
+    "cmp_to_key": '''
+class {name}_item:
+    def __init__(self, obj, cmp):
+        self.obj = obj
+        self.cmp = cmp
+
+    def __lt__(self, other): return self.cmp(self.obj, other.obj) < 0
+    def __le__(self, other): return self.cmp(self.obj, other.obj) <= 0
+    def __gt__(self, other): return self.cmp(self.obj, other.obj) > 0
+    def __ge__(self, other): return self.cmp(self.obj, other.obj) >= 0
+    def __eq__(self, other): return self.cmp(self.obj, other.obj) == 0
+    def __ne__(self, other): return self.cmp(self.obj, other.obj) != 0
+
+def {name}(cmp):
+    return lambda obj: {name}_item(obj, cmp)
+''',
     "repeat": '''
 def {name}(item, count):
     if isinstance(count, int) and (isinstance(item, int) or isinstance(item, bool) or isinstance(item, float)):
@@ -279,6 +295,33 @@ def {name}(value):
         return value
     return str(value)
 ''',
+    "print_number": '''
+def {name}(value):
+    if not isinstance(value, float):
+        print(value)
+        return
+    else:
+        # Codon's default float output keeps just six significant digits.
+        @C
+        def snprintf(buf: cobj, size: int, fmt: cobj, precision: int, x: float) -> int:
+            pass
+        if value != value:
+            print("nan")
+            return
+        buf = __array__[byte](32)
+        for digits in range(1, 18):
+            size = snprintf(buf.ptr, 32, "%.*g".c_str(), digits, value)
+            text = str(buf.ptr, size)
+            if float(text) == value:
+                break
+        if abs(value) < 1e16 and value == float(int(value)):
+            print("-0.0" if text == "-0" else str(int(value)) + ".0")
+        elif abs(value) >= 1e16 and "e" not in text and "inf" not in text:
+            size = snprintf(buf.ptr, 32, "%.*e".c_str(), digits - 1, value)
+            print(str(buf.ptr, size))
+        else:
+            print(text)
+''',
     "print_value": '''
 def {name}(value):''' + DECIMAL + '''
     if isinstance(value, int):
@@ -439,6 +482,7 @@ MEMBERS = {
     "math.comb": "comb",
     "math.perm": "perm",
     "itertools.pairwise": "pairwise",
+    "functools.cmp_to_key": "cmp_to_key",
 }
 SUPPRESSED_MODULE_MEMBERS = {"pypyjit": "pypyjit.set_param", "warnings": "warnings.warn"}
 WARNING_TYPES = {
@@ -675,6 +719,8 @@ class Converter(ast.NodeVisitor):
         self.iterator_functions = set()
         self.paths = {}
         self.reader_aliases = {}
+        self.stdin_alias = None
+        self.collection_imports = set()
         self.shims = {}
         self.int_methods = set()
         self.diagnostics = set()
@@ -697,7 +743,8 @@ class Converter(ast.NodeVisitor):
 
     def fresh_name(self, base):
         name = f"_p2c_{base}"
-        while name in self.source.names or name in self.bindings:
+        while (name in self.source.names or name in self.bindings
+               or base == "cmp_to_key" and name + "_item" in self.source.names):
             name += "_"
         self.source.names.add(name)
         return name
@@ -749,11 +796,34 @@ class Converter(ast.NodeVisitor):
                         for ref in self.uses_of(target.id):
                             self.reader_aliases[ref] = node.value
 
+        writes = [n for n in self.parents if isinstance(n, ast.Attribute)
+                  and isinstance(n.ctx, (ast.Store, ast.Del)) and self.path(n) == STDIN]
+        if len(writes) == 1:
+            self.prepare_stdin_redirect(writes[0])
         for node in self.parents:
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 path = self.path(node)
-                if path:
+                if path and not (path == STDIN and self.stdin_alias):
                     self.mutated_paths.add(path)
+
+    def prepare_stdin_redirect(self, target):
+        # Codon does not allow assignment to an imported module's attributes.
+        assign = self.parents[target]
+        guard = self.parents[assign]
+        if (not isinstance(assign, ast.Assign) or len(assign.targets) != 1 or not called(assign.value, "open")
+                or not isinstance(guard, ast.If) or self.parents[guard] is not self.tree
+                or not isinstance(target.value, ast.Name) or self.bindings["open"]
+                or any(path.startswith(STDIN + ".") or path == STDIN for path in self.paths.values())):
+            return
+        for stmt in self.tree.body:
+            if stmt is guard:
+                break
+            if isinstance(stmt, ast.Import) and any(binding_name(stmt, a) == target.value.id for a in stmt.names):
+                self.stdin_alias = self.fresh_name("stdin")
+                end = self.source.span(stmt)[1]
+                self.source.edit(end, end, f"; {self.stdin_alias} = {target.value.id}.stdin")
+                self.warn(assign, "sys.stdin の切り替えに専用の入力変数を使います")
+                break
 
     def erase_generic_class(self):
         """Let Codon infer a single TypeVar used only in Generic[T] and method hints."""
@@ -1008,6 +1078,15 @@ class Converter(ast.NodeVisitor):
         for alias in node.names:
             path = f"{node.module}.{alias.name}"
             name = binding_name(node, alias)
+            # Reimporting collections.defaultdict can crash Codon's type checker.
+            if path == "collections.defaultdict" and not self.bindings["*"]:
+                if name in self.collection_imports:
+                    continue
+                if self.bindings[name] == sum(
+                        binding_name(stmt, a) == name and a.name == alias.name
+                        for stmt in self.tree.body if isinstance(stmt, ast.ImportFrom)
+                        and not stmt.level and stmt.module == node.module for a in stmt.names):
+                    self.collection_imports.add(name)
             if node.module == "typing" and self.paths.get(name) == path:
                 references = set(self.uses_of(name))
                 if references and references <= self.skip:
@@ -1076,6 +1155,19 @@ class Converter(ast.NodeVisitor):
         if node not in self.plain_functions:
             return
         params = node.args.posonlyargs + node.args.args
+        if len(params) == 2 and all(isinstance(p.annotation, ast.Subscript)
+                                    and named(p.annotation.value, "tuple") for p in params):
+            for ref in self.uses_of(node.name):
+                call = self.parents[ref]
+                if (isinstance(call, ast.Call) and self.safe_path(call.func) == "functools.cmp_to_key"
+                        and call.args == [ref] and all(any(isinstance(n, ast.Subscript) and named(n.slice, p.arg)
+                                                           for n in function_body_nodes(node.body)) for p in params)):
+                    for p in params:
+                        start, end = self.source.span(p)
+                        if not self.source.comments_in(start, end):
+                            self.source.edit(self.source.data.index(b":", start, end), end, "")
+                            self.warn(p, "添字に使う比較関数の引数から tuple 注釈を取り除きました")
+                    break
         for index, param in enumerate(params):
             hint = param.annotation
             if not (isinstance(hint, ast.Subscript) and named(hint.value, "list")):
@@ -1124,6 +1216,9 @@ class Converter(ast.NodeVisitor):
     def prepare_returns(self, node):
         body = list(function_body_nodes(node.body))
         returns = [item for item in body if isinstance(item, ast.Return)]
+        if (not node.returns and not self.bindings["float"] and not self.bindings["*"]
+                and any(isinstance(n, ast.Div) for n in body)):
+            self.prepare_float_arithmetic(node, body, returns)
         fallthrough = (not node.returns and returns and not terminates(node.body)
                        and all(r.value is not None for r in returns)
                        and not any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in body)
@@ -1140,13 +1235,73 @@ class Converter(ast.NodeVisitor):
             end = self.source.offsets[node.end_lineno - 1] + len(self.source.lines[node.end_lineno - 1].encode())
             self.source.edit(end, end, "\n" + self.source.indentation(node.body[0]) + "return None")
 
+    def prepare_float_arithmetic(self, function, body, returns):
+        # Follow true division through simple arithmetic temporaries.
+        params = function.args.posonlyargs + function.args.args
+        counts = binding_counts(body)
+        floats = set()
+
+        def floating(expr):
+            if isinstance(expr, ast.Name):
+                return expr.id in floats
+            if isinstance(expr, ast.BinOp):
+                return (isinstance(expr.op, ast.Div) or isinstance(expr.op, (ast.Add, ast.Sub, ast.Mult))
+                        and (floating(expr.left) or floating(expr.right)))
+            return isinstance(expr, ast.Constant) and type(expr.value) is float
+
+        for stmt in body:
+            name = assignment_name(stmt)
+            if name and counts[name] == 1 and floating(stmt.value):
+                floats.add(name)
+        # A search bound initially written as 0 can acquire a fractional
+        # midpoint in a later iteration. Fix its type at initialization.
+        bounds = set()
+        for loop in function.body:
+            if not isinstance(loop, ast.While) or not isinstance(loop.test, ast.Compare):
+                continue
+            tested = {n.id for n in ast.walk(loop.test) if isinstance(n, ast.Name)}
+            midpoints = {assignment_name(s) for s in loop.body if assignment_name(s)
+                         and isinstance(s.value, ast.BinOp) and isinstance(s.value.op, ast.Div)}
+            for update in function_body_nodes(loop.body):
+                name = assignment_name(update)
+                if name in tested and (floating(update.value) or isinstance(update.value, ast.Name)
+                                       and update.value.id in midpoints):
+                    bounds.add(name)
+        for stmt in function.body:
+            if assignment_name(stmt) in bounds and isinstance(stmt.value, ast.Constant) and integer_value(stmt.value) == 0:
+                self.replace(stmt.value, "0.0")
+                self.warn(stmt, "小数で更新される探索区間の初期値を float に変換しました")
+        if bounds and function in self.plain_functions:
+            for call in self.parents:
+                if called(call, function.name):
+                    for param, arg in zip(params, call.args):
+                        if (param.arg in bounds and not param.annotation and isinstance(arg, ast.Constant)
+                                and integer_value(arg) == 0):
+                            self.replace(arg, "0.0")
+                            self.warn(arg, "小数で更新される探索区間の引数を float に変換しました")
+
+        # Interpolation functions may return the unchanged endpoints early.
+        if len(returns) < 2 or not all(isinstance(r.value, ast.Tuple) for r in returns):
+            return
+        result = returns[-1].value.elts
+        if not result or not all(map(floating, result)):
+            return
+        names = {p.arg for p in params if not p.annotation}
+        for ret in returns[:-1]:
+            if (len(ret.value.elts) == len(result)
+                    and all(isinstance(v, ast.Name) and v.id in names for v in ret.value.elts)):
+                for value in ret.value.elts:
+                    self.wrap(value, "float(")
+                self.warn(ret, "計算結果と戻り値の型を揃えるためタプルの各要素を float に変換しました")
+
     def prepare_sequences(self, statements):
         if self.bindings["*"]:
             return
         nodes = list(function_body_nodes(statements))
-        counts = binding_counts(nodes)
+        counts = binding_counts(n for n in nodes if n not in self.skip)
         assignments = {assignment_name(n): n.value for n in nodes if assignment_name(n)}
         self.prepare_bounded_products(statements, counts)
+        self.prepare_divided_sums(nodes, counts, assignments)
         # Resolve function-local aliases only for calls after the binding in
         # the same scope, including loops but excluding nested functions.
         local_readers = {}
@@ -1162,6 +1317,7 @@ class Converter(ast.NodeVisitor):
                 if node.lineno > reader.end_lineno:
                     self.reader_aliases[node] = reader
         self.prepare_empty_lists(nodes, counts, assignments)
+        self.prepare_string_lists(assignments, counts)
         self.prepare_dict_defaults(nodes, counts, assignments)
         nonlocals = {name for stmt in nodes if isinstance(stmt, ast.FunctionDef)
                      for n in function_body_nodes(stmt.body) if isinstance(n, ast.Nonlocal) for name in n.names}
@@ -1184,9 +1340,11 @@ class Converter(ast.NodeVisitor):
                 buffers[name] = value
         for node in nodes:
             if (called(node, "print") and not self.bindings["print"] and len(node.args) == 1
-                    and not node.keywords and not isinstance(node.args[0], (ast.Constant, ast.Starred))
-                    and self.in_loop(node)):
-                self.replace(node.func, self.shim("print_value"))
+                    and not node.keywords and not isinstance(node.args[0], ast.Starred)):
+                if self.float_output and isinstance(node.args[0], (ast.Name, ast.BinOp, ast.Call)):
+                    self.replace(node.func, self.shim("print_number"))
+                elif not isinstance(node.args[0], ast.Constant) and self.in_loop(node):
+                    self.replace(node.func, self.shim("print_value"))
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "join" and len(node.args) == 1 and not node.keywords
                     and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str)
@@ -1210,6 +1368,22 @@ class Converter(ast.NodeVisitor):
                             and n.func.attr in {"append", "extend"} and named(n.func.value, node.iter.id)
                             for n in function_body_nodes(node.body))):
                 self.wrap(node.iter, f"{self.shim('growing_list')}(")
+            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Compare) and not self.bindings["int"]:
+                # Index a list with 0 or 1. Keep bool keys in dictionaries.
+                root = node.value
+                depth = 0
+                while isinstance(root, ast.Subscript):
+                    root = root.value
+                    depth += 1
+                if isinstance(root, ast.Name) and root.id in lists:
+                    sequence = assignments[root.id]
+                    while depth and isinstance(sequence, ast.ListComp):
+                        sequence = sequence.elt
+                        depth -= 1
+                    if isinstance(sequence, ast.BinOp) and isinstance(sequence.op, ast.Mult):
+                        sequence = sequence.left
+                    if not depth and isinstance(sequence, (ast.List, ast.ListComp)):
+                        self.wrap(node.slice, "int(")
             if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
                 if node.value.id in lists and isinstance(node.slice, ast.Slice):
                     self.list_slices.add(node)
@@ -1295,6 +1469,28 @@ class Converter(ast.NodeVisitor):
             return None
         return self.slice_arguments(node.targets[0])
 
+    def prepare_divided_sums(self, nodes, counts, assignments):
+        # A running sum of a geometrically decreasing term needs two floats:
+        # both the term updated by /= and the accumulator initialized to zero.
+        if self.bindings["float"]:
+            return
+        for update in nodes:
+            if not (isinstance(update, ast.AugAssign) and isinstance(update.op, ast.Div)
+                    and isinstance(update.target, ast.Name) and self.in_loop(update)):
+                continue
+            name = update.target.id
+            initial = assignments.get(name)
+            if not (counts[name] == 2 and isinstance(initial, ast.Name) and initial.id in self.input_integers):
+                continue
+            uses = [self.parents[n] for n in nodes if named(n, name) and isinstance(n.ctx, ast.Load)]
+            sums = [u.target.id for u in uses if isinstance(u, ast.AugAssign) and isinstance(u.op, ast.Add)
+                    and isinstance(u.target, ast.Name) and self.parents[u] is self.parents[update]]
+            if (len(sums) == 1 and counts[sums[0]] == 2 and integer_value(assignments.get(sums[0])) == 0
+                    and all(isinstance(u, (ast.Compare, ast.AugAssign)) for u in uses)):
+                self.wrap(initial, "float(")
+                self.replace(assignments[sums[0]], "0.0")
+                self.warn(update, "除算を繰り返す項とその累積和を float で初期化しました")
+
     def prepare_bounded_products(self, statements, counts):
         # A typical feasibility check exits immediately when a running product
         # exceeds the bound. Test the wide product before narrowing to int.
@@ -1359,6 +1555,9 @@ class Converter(ast.NodeVisitor):
             self.source.edit(star, star + 1, "")
 
     def prepare_dict_defaults(self, nodes, counts, assignments):
+        global_names = {name for n in nodes if isinstance(n, ast.Global) for name in n.names}
+        if global_names:
+            self.type_global_counters(nodes, global_names)
         list_maps = set()
         dict_lists = set()
         for name, value in assignments.items():
@@ -1396,6 +1595,106 @@ class Converter(ast.NodeVisitor):
                 self.convert_dict_get(scope, list_maps - hidden.keys())
         self.convert_dict_get(nodes, list_maps)
 
+    def type_global_counters(self, nodes, global_names):
+        # A reset inside a function can be realized before any module-level
+        # access to the dictionary has established its key type.
+        if any(self.bindings[n] for n in ("int", "dict", "map", "list", "range")):
+            return
+        arrays = set()
+        integers = set(self.input_integers)
+
+        def int_key(expr):
+            if isinstance(expr, ast.Name):
+                return expr.id in integers
+            if isinstance(expr, ast.Subscript):
+                return isinstance(expr.value, ast.Name) and expr.value.id in arrays and not isinstance(expr.slice, ast.Slice)
+            if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Mult, ast.FloorDiv, ast.Add, ast.Sub)):
+                return int_key(expr.left) and int_key(expr.right)
+            return integer_value(expr) is not None
+
+        for stmt in function_body_nodes(self.tree.body):
+            if isinstance(stmt, ast.For) and called(stmt.iter, "range") and isinstance(stmt.target, ast.Name):
+                integers.add(stmt.target.id)
+            name = assignment_name(stmt)
+            if not name:
+                continue
+            value = self.no_arg_return(stmt.value) or stmt.value
+            if (called(value, "list") and value.args and called(value.args[0], "map")
+                    and value.args[0].args and named(value.args[0].args[0], "int") and self.bindings[name] == 1):
+                arrays.add(name)
+            elif int_key(value):
+                integers.add(name)
+            else:
+                integers.discard(name)
+
+        for stmt in nodes:
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Tuple) and isinstance(stmt.value, ast.Tuple)):
+                continue
+            for target, call in zip(stmt.targets[0].elts, stmt.value.elts):
+                if (not isinstance(target, ast.Name) or target.id not in global_names or not isinstance(call, ast.Call)
+                        or self.safe_path(call.func) != "collections.defaultdict" or call.keywords
+                        or len(call.args) != 1 or not named(call.args[0], "int")):
+                    continue
+                uses = [self.parents[r] for r in self.uses_of(target.id)]
+                if uses and all(isinstance(u, ast.Subscript) and named(u.value, target.id) and int_key(u.slice)
+                                for u in uses):
+                    self.replace(call, f"{self.source.segment(call.func)}(int, dict[int, int]())")
+                    self.warn(call, f"{target.id} の添字から defaultdict のキーを int と推定しました")
+
+    def prepare_string_lists(self, assignments, counts):
+        for name, init in assignments.items():
+            if counts[name] != 1 or self.bindings[name] != 1 or DYNAMIC_LOOKUP & self.loaded_names:
+                continue
+            # A dummy row before one-indexed strings is never read as a value.
+            if (isinstance(init, ast.BinOp) and isinstance(init.op, ast.Add)
+                    and isinstance(init.left, ast.List) and len(init.left.elts) == 1
+                    and integer_value(init.left.elts[0]) == -1 and isinstance(init.right, ast.ListComp)
+                    and called(init.right.elt, "input") and not init.right.elt.args
+                    and (not self.bindings["input"] or self.integer_input_line(init.right.elt))):
+                rows = [self.parents[r] for r in self.uses_of(name)]
+                if rows and all(isinstance(row, ast.Subscript) and named(row.value, name)
+                                and integer_value(row.slice) != 0 and isinstance(self.parents[row], ast.Subscript)
+                                and self.parents[row].value is row for row in rows):
+                    self.replace(init.left.elts[0], '""')
+                    self.warn(init, "文字列リストの先頭のダミーを空文字列に置き換えました")
+            if (isinstance(init, ast.ListComp) and isinstance(init.elt, ast.BinOp)
+                    and isinstance(init.elt.op, ast.Mult) and isinstance(init.elt.left, ast.List)
+                    and len(init.elt.left.elts) == 1 and integer_value(init.elt.left.elts[0]) == -1):
+                self.convert_string_grid(name, init.elt.left.elts[0])
+
+    def convert_string_grid(self, name, sentinel):
+        # Only change a sentinel that is tested for equality, overwritten
+        # with characters and never exposed outside of joined rows.
+        tests = []
+        joined = written = False
+        for ref in self.uses_of(name):
+            row = self.parents[ref]
+            if not isinstance(row, ast.Subscript) or row.value is not ref:
+                return
+            cell = self.parents[row]
+            if (isinstance(cell, ast.Call) and isinstance(cell.func, ast.Attribute)
+                    and cell.func.attr == "join" and cell.args == [row]):
+                joined = True
+                continue
+            if not isinstance(cell, ast.Subscript) or cell.value is not row:
+                return
+            use = self.parents[cell]
+            if (isinstance(use, ast.Compare) and use.left is cell and len(use.ops) == 1
+                    and isinstance(use.ops[0], (ast.Eq, ast.NotEq)) and integer_value(use.comparators[0]) == -1):
+                tests.append(use.comparators[0])
+            elif isinstance(use, ast.Assign) and use.targets == [cell]:
+                if isinstance(use.value, ast.Constant) and isinstance(use.value.value, str) and use.value.value:
+                    written = True
+                elif not isinstance(use.value, ast.Name):
+                    return
+            else:
+                return
+        if joined and written and tests:
+            for value in [sentinel, *tests]:
+                self.replace(value, '""')
+            self.warn(sentinel, "文字列の二次元リストで未設定を表す -1 を空文字列に変更しました")
+
     def convert_dict_get(self, nodes, list_maps):
         for call in nodes:
             if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "get"
@@ -1409,12 +1708,34 @@ class Converter(ast.NodeVisitor):
         int_lists = {name for name, value in assignments.items() if counts[name] == 1
                      and called(value, "list") and value.args and called(value.args[0], "map")
                      and value.args[0].args and named(value.args[0].args[0], "int")}
-        if not int_lists:
-            return
-
         def int_item(value):
             return (isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name)
                     and value.value.id in int_lists and not isinstance(value.slice, ast.Slice))
+
+        def added_integer(value):
+            if int_item(value) or integer_value(value) is not None:
+                return True
+            # Elements taken from buckets populated with range indices.
+            if not isinstance(value, ast.Name) or counts[value.id] != 1 or self.bindings["range"]:
+                return False
+            for loop in nodes:
+                if (not isinstance(loop, ast.For) or not named(loop.target, value.id)
+                        or not isinstance(loop.iter, ast.Subscript) or not isinstance(loop.iter.value, ast.Name)):
+                    continue
+                buckets = loop.iter.value.id
+                init = assignments.get(buckets)
+                if not (counts[buckets] == 1 and isinstance(init, ast.ListComp)
+                        and isinstance(init.elt, ast.List) and not init.elt.elts):
+                    continue
+                for add in nodes:
+                    if (isinstance(add, ast.Call) and isinstance(add.func, ast.Attribute)
+                            and add.func.attr == "append" and isinstance(add.func.value, ast.Subscript)
+                            and named(add.func.value.value, buckets) and len(add.args) == 1):
+                        parent = self.parents.get(self.parents[add])
+                        if (isinstance(parent, ast.For) and called(parent.iter, "range")
+                                and isinstance(parent.target, ast.Name) and named(add.args[0], parent.target.id)):
+                            return True
+            return False
 
         for name, call in assignments.items():
             if (counts[name] != 1 or not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name)
@@ -1427,9 +1748,12 @@ class Converter(ast.NodeVisitor):
                 writes = [n.args[-1] for n in nodes if isinstance(n, ast.Call) and n.args
                           and isinstance(n.func, ast.Attribute) and named(n.func.value, name)
                           and n.func.attr in {"append", "insert"}]
-                if writes and all(int_item(value) for value in writes) and not init.args.defaults[0].elts:
+                adds = [n.args[0] for n in nodes if isinstance(n, ast.Call) and len(n.args) == 1
+                        and isinstance(n.func, ast.Attribute) and named(n.func.value, name) and n.func.attr == "add"]
+                if (not init.args.defaults[0].elts and (writes or adds) and all(map(int_item, writes))
+                        and (not adds or added_integer(adds[0]) and init.args.args[1].annotation in self.skip)):
                     self.replace(call, f"{call.func.id}(list[int]())")
-                    self.warn(call, "追加する入力値から空リストの要素型を int と推定しました")
+                    self.warn(call, "追加する値から空リストの要素型を int と推定しました")
             elif len(call.args) == 1 and isinstance(call.args[0], ast.List) and not call.args[0].elts:
                 fields = {t.attr for stmt in init.body if isinstance(stmt, ast.Assign)
                           and named(stmt.value, init.args.args[1].arg) for t in stmt.targets
@@ -1445,6 +1769,15 @@ class Converter(ast.NodeVisitor):
         if not name:
             return
         widths = set(self.row_widths(nodes, name))
+        if self.bindings[name] == 1 and self.parents[self.parents[rows]] is self.tree:
+            for ref in self.uses_of(name):
+                sub = self.parents[ref]
+                stmt = self.parents.get(sub)
+                if (isinstance(sub, ast.Subscript) and sub.value is ref and not isinstance(sub.slice, ast.Slice)
+                        and isinstance(stmt, ast.Assign) and stmt.value is sub and len(stmt.targets) == 1
+                        and isinstance(stmt.targets[0], ast.Tuple)
+                        and not any(isinstance(t, ast.Starred) for t in stmt.targets[0].elts)):
+                    widths.add(len(stmt.targets[0].elts))
         for use in nodes:
             if not isinstance(use, ast.Call) or not isinstance(use.func, ast.Name):
                 continue
@@ -1607,6 +1940,7 @@ class Converter(ast.NodeVisitor):
         indent = self.source.indentation(first)
         if not indent or indent.strip():
             return
+        self.prepare_recursive_maps(cls, init, receiver)
         fields = {t.attr for stmt in init.body if isinstance(stmt, ast.Assign)
                   for t in stmt.targets if isinstance(t, ast.Attribute) and named(t.value, receiver)}
         initializers = []
@@ -1633,11 +1967,67 @@ class Converter(ast.NodeVisitor):
             start = self.source.span(first)[0]
             self.source.edit(start, start, "".join(f"{line}\n{indent}" for line in initializers))
 
+    def prepare_recursive_maps(self, cls, init, receiver):
+        # A recursive default factory cannot rely on inference of the very
+        # class being constructed. Declare every field or leave the class alone.
+        if (len(cls.body) != 1 or len(init.args.args) != 1 or self.bindings[cls.name] != 1
+                or any(self.bindings[n] for n in ("int", "list", "Function", "TypeWrap", "*"))):
+            return
+        fields = []
+        recursive = False
+        for stmt in init.body:
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Attribute) and named(stmt.targets[0].value, receiver)
+                    and isinstance(stmt.value, ast.Call) and len(stmt.value.args) == 1 and not stmt.value.keywords
+                    and self.safe_path(stmt.value.func) == "collections.defaultdict"):
+                return
+            attr = stmt.targets[0].attr
+            factory = stmt.value.args[0]
+            accesses = [n for n in self.parents if isinstance(n, ast.Subscript)
+                        and isinstance(n.value, ast.Attribute) and n.value.attr == attr
+                        and isinstance(n.slice, ast.Name) and n.slice.id in self.input_integers]
+            if not accesses:
+                return
+            if named(factory, cls.name):
+                recursive = True
+                value = cls.name
+                kind = f"Function[[], {value}]"
+                replacement = f"{kind}(lambda: {value}())"
+            elif named(factory, "list"):
+                indices = {n.target.id for n in self.parents if isinstance(n, ast.For)
+                           and isinstance(n.target, ast.Name) and called(n.iter, "range")}
+                if not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                           and n.func.attr == "append" and n.func.value in accesses and len(n.args) == 1
+                           and isinstance(n.args[0], ast.Name) and n.args[0].id in indices for n in self.parents):
+                    return
+                value = replacement = "list[int]"
+                kind = "TypeWrap[list[int]]"
+            else:
+                return
+            mapping = self.source.segment(stmt.value.func)
+            fields.append((f"{attr}: {mapping}[int, {value}, {kind}]", factory, replacement))
+        if recursive:
+            start = self.source.span(init)[0]
+            indent = self.source.indentation(init)
+            for declaration, factory, replacement in fields:
+                self.source.edit(start, start, declaration + "\n" + indent)
+                self.replace(factory, replacement)
+            self.warn(init, "再帰的な defaultdict の型を入力値と追加する要素から推定しました")
+
     def visit_Raise(self, node):
         if (isinstance(node.exc, ast.Name) and node.exc.id in {"IndexError", "ValueError", "KeyError",
                 "RuntimeError", "AssertionError", "StopIteration"} and not self.bindings[node.exc.id]):
             self.replace(node.exc, node.exc.id + "()")
         self.generic_visit(node)
+
+    def visit_Global(self, node):
+        # Python can create an unread global on first assignment. Codon
+        # requires a module binding even when the value is never read.
+        if (len(node.names) == 1 and node.names[0] not in self.loaded_names
+                and not DYNAMIC_LOOKUP & self.loaded_names and not self.bindings["__all__"]
+                and not binding_counts(function_body_nodes(self.tree.body))[node.names[0]]):
+            self.replace(node, "pass")
+            self.warn(node, "参照されない変数の global 宣言を取り除きました")
 
     def visit_While(self, node):
         if isinstance(node.test, ast.Name) and self.bindings[node.test.id] == 1 and not self.bindings["len"]:
@@ -1862,10 +2252,14 @@ class Converter(ast.NodeVisitor):
         if isinstance(receiver, ast.Attribute) and self.safe_path(receiver) == BINARY_STDIN:
             self.warn(node, BUFFER_WARNING)
             receiver = receiver.value
+        if self.stdin_alias and self.path(receiver) == STDIN:
+            return self.stdin_alias
         return self.source.segment(receiver)
 
     def visit_Attribute(self, node):
         path = self.safe_path(node)
+        if self.stdin_alias and path == STDIN and self.replace(node, self.stdin_alias):
+            return
         if node.attr in INT_METHODS and isinstance(node.ctx, ast.Load):
             self.int_methods.add(node.attr)
         if path in MEMOIZATION_WARNINGS:
@@ -1905,6 +2299,45 @@ class Converter(ast.NodeVisitor):
         self.source.edit(right, end, ")")
         self.visit(values)
         return True
+
+    def widen_bit_argument(self, node):
+        # Only widen a power of two passed to a bit-scanning parameter.
+        # Adapt the masks to the parameter type so ordinary calls still work.
+        if (self.bindings["Int"] or self.bindings["type"] or self.bindings["*"]
+                or integer_value(node.args[0]) != 2 or integer_value(node.args[1]) not in range(63, 127)):
+            return
+        call = self.parents[node]
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id in self.functions and node in call.args):
+            return
+        fn = self.functions[call.func.id]
+        params = fn.args.posonlyargs + fn.args.args
+        pos = call.args.index(node)
+        if pos >= len(params) or params[pos].annotation:
+            return
+        name = params[pos].arg
+        masks = []
+        for ref in ast.walk(fn):
+            if not named(ref, name):
+                continue
+            parent = self.parents[ref]
+            if isinstance(parent, ast.While) and parent.test is ref:
+                continue
+            if isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.BitAnd) and parent.left is ref:
+                mask = parent.right
+            elif (isinstance(parent, ast.AugAssign) and isinstance(parent.op, ast.RShift)
+                  and parent.target is ref):
+                mask = parent.value
+            else:
+                return
+            if integer_value(mask) != 1:
+                return
+            masks.append(mask)
+        if masks and self.replace(node, f"(Int[128](1) << Int[128]({integer_value(node.args[1])}))"):
+            for mask in masks:
+                if mask not in self.skip and self.replace(mask, f"type({name})(1)"):
+                    self.skip.add(mask)
+            self.warn(node, "ビット走査の引数を 128 ビットに拡張しました")
 
     def visit_Call(self, node):
         func = node.func
@@ -1984,6 +2417,8 @@ class Converter(ast.NodeVisitor):
                 dot = self.source.data.index(b".", start, self.source.span(func)[1])
                 self.source.edit(dot, end, "")
         if isinstance(func, ast.Name) and func.id in {"pow", "bytes", "bytearray"} and not self.bindings[func.id]:
+            if named(func, "pow") and len(node.args) == 2 and not node.keywords:
+                self.widen_bit_argument(node)
             if func.id in {"bytes", "bytearray"}:
                 if not self.convert_bytes(node):
                     self.warn(node, f"{func.id} は手動で Codon の表現に置き換えてください")
@@ -2063,6 +2498,13 @@ class Converter(ast.NodeVisitor):
 
     def visit_BinOp(self, node):
         self.check_integer(node)
+        if (isinstance(node.op, (ast.Add, ast.Sub)) and isinstance(node.left, ast.BinOp)
+                and isinstance(node.left.op, ast.Div) and isinstance(node.right, ast.BinOp)
+                and isinstance(node.right.op, ast.Mult) and isinstance(node.right.left, ast.Name)
+                and node.right.left.id in self.input_integers and isinstance(node.right.right, ast.Name)
+                and not self.bindings["float"] and not self.bindings["*"]):
+            self.wrap(node.right.left, "float(")
+            self.warn(node.right, "除算結果と加減する積をオーバーフロー対策のため float で計算します")
         if (isinstance(node.op, ast.Mult) and isinstance(node.left, ast.List)
                 and len(node.left.elts) == 1 and self.repeat_list(node)):
             return
@@ -2230,6 +2672,8 @@ class Converter(ast.NodeVisitor):
 
     def convert(self):
         self.functions = {node.name: node for node in self.plain_functions}
+        self.float_output = (not any(self.bindings[n] for n in ("float", "int", "str", "abs", "C", "range"))
+                             and any(isinstance(n, ast.Div) or called(n, "float") for n in self.parents))
         self.collect_paths()
         self.erase_generic_class()
         self.collect_moduli()
@@ -2274,16 +2718,21 @@ class Converter(ast.NodeVisitor):
         return Conversion(converted, sorted(self.diagnostics), line_map, self.source.lines)
 
 
-def space_comprehensions(source):
-    # Codon requires whitespace before 'for' even after a closing bracket.
-    if not re.search(r"[]})]for\b", source):
+def space_keywords(source):
+    # Codon's parser requires spaces even next to some delimiters.
+    if not re.search(r"[]})]for\b|\b(?:while|not)\(", source):
         return source
     lines = source.split("\n")
     for token in reversed(list(tokenize.generate_tokens(StringIO(source).readline))):
         row, col = token.start
-        if token.type == tokenize.NAME and token.string == "for" and col and token.line[col - 1] in "]})":
-            line = lines[row - 1]
-            lines[row - 1] = line[:col] + " " + line[col:]
+        if token.type != tokenize.NAME:
+            continue
+        if token.string in {"while", "not"} and token.line[token.end[1]:].startswith("("):
+            col = token.end[1]
+        elif not (token.string == "for" and col and token.line[col - 1] in "]})"):
+            continue
+        line = lines[row - 1]
+        lines[row - 1] = line[:col] + " " + line[col:]
     return "\n".join(lines)
 
 
@@ -2298,7 +2747,7 @@ def convert_with_locations(source, filename="<input>"):
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     tree = ast.parse(source, filename=filename)
     result = Converter(source, tree).convert()
-    result.source = space_comprehensions(result.source)
+    result.source = space_keywords(result.source)
     after_shebang = source.partition("\n")[2] if source.startswith("#!") else source
     if after_shebang.startswith(CONVERSION_HEADER):
         return result

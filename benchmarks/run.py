@@ -1,11 +1,13 @@
 """Compare converted AtCoder or Library Checker submissions with PyPy."""
 
 import argparse
+import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tokenize
 from tempfile import TemporaryDirectory
 
@@ -25,24 +27,48 @@ def run(command, data=b""):
     return result.stdout
 
 
+def valid_majority_line(data, output):
+    # ABC422 E picks random pairs. Different lines or multiples of the
+    # same coefficients can all be correct for the same set of points.
+    tokens = output.split()
+    if len(tokens) != 4 or tokens[0] != b"Yes":
+        return False
+    a, b, c = map(int, tokens[1:])
+    if (a == b == 0) or max(abs(a), abs(b), abs(c)) > 10**18:
+        return False
+    n, *coords = map(int, data.split())
+    return 2 * sum(a * x + b * y + c == 0 for x, y in zip(coords[::2], coords[1::2])) > n
+
+
 def check(task, original, cases, pypy, codon, work):
     with TemporaryDirectory(dir=work, prefix=f"{task}-") as directory:
         temporary = Path(directory)
         converted = temporary / f"{task}.py"
         executable = temporary / "submission"
-        conversion = convert_with_locations(decode_source(original.read_bytes(), keep_cookie=True), str(original))
+        source = decode_source(original.read_bytes(), keep_cookie=True)
+        conversion = convert_with_locations(source, str(original))
         converted.write_bytes(conversion.source.encode("utf-8"))
+        # The Codon submission using class SortedSet[T] requires Python
+        # 3.12+ syntax, which the PyPy 3.11 reference cannot parse.
+        reference = pypy
+        if original.parent == ROOT / "yuuut" / "solutions" and any(
+                getattr(stmt, "type_params", ()) for stmt in ast.parse(source).body):
+            reference = sys.executable
         expected_outputs = []
         for number, (label, data, expected) in enumerate(cases, 1):
-            actual = run([pypy, str(original)], data)
+            actual = run([reference, str(original)], data)
             if expected is not None and actual.split() != expected.split():
-                raise ValueError(f"{label} {number}: PyPy output {actual[:200]!r}, expected {expected[:200]!r}")
+                raise ValueError(f"{label} {number}: reference output {actual[:200]!r}, expected {expected[:200]!r}")
             expected_outputs.append(actual)
         build_codon(codon, converted, executable, ROOT, 30, conversion, original)
         for number, ((label, data, _), expected) in enumerate(zip(cases, expected_outputs), 1):
             actual = run([str(executable)], data)
-            if actual != expected:
-                raise ValueError(f"{label} {number}: Codon output {actual[:200]!r}, PyPy output {expected[:200]!r}")
+            if task.startswith("abc422_e_") and expected.split() != [b"No"]:
+                if valid_majority_line(data, expected) and valid_majority_line(data, actual):
+                    continue
+            elif actual == expected:
+                continue
+            raise ValueError(f"{label} {number}: Codon output {actual[:200]!r}, reference output {expected[:200]!r}")
 
 
 def library_checker_tasks(directory):
@@ -67,16 +93,18 @@ def yuuut_tasks():
     directory = ROOT / "yuuut"
     rows = json.loads((directory / "submissions.json").read_text(encoding="utf-8"))
     inputs = json.loads((directory / "inputs.json").read_text(encoding="utf-8"))
+    # Include locally added submissions even before their metadata is imported.
+    solutions = directory / "solutions"
+    names = {f"{row['problem_id']}_{row['id']}" for row in rows if row["language"].startswith("Python")}
+    names.update(p.stem for p in solutions.glob("*.py") if re.fullmatch(r"\w+_\d+", p.stem))
     tasks = {}
-    for row in rows:
-        if not row["language"].startswith("Python"):
-            continue
-        problem = row["problem_id"]
-        task = f"{problem}_{row['id']}"
-        source = directory / "solutions" / f"{task}.py"
+    for task in sorted(names):
+        problem = task.rsplit("_", 1)[0]
+        source = solutions / f"{task}.py"
         if not inputs.get(problem):
             raise ValueError(f"{source}: missing AtCoder samples for {problem}")
-        tasks[task] = source, [("sample", data.encode(), None) for data in inputs[problem]]
+        label = {"abc466_c": "interactive replay", "ahc063_a": "smoke test"}.get(problem, "sample")
+        tasks[task] = source, [(label, data.encode(), None) for data in inputs[problem]]
     return tasks
 
 

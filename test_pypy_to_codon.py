@@ -17,6 +17,70 @@ def converted_body(code):
 
 
 class ConversionTest(unittest.TestCase):
+    def test_keyword_spacing_is_token_based(self):
+        code = '''s = "while(x) and not(y)"
+while(x):  # not(y)
+    if not(f(x)): break
+'''
+        result = convert_with_locations(code)
+        self.assertEqual(converted_body(result.source), code.replace("\nwhile(", "\nwhile (").replace("if not(", "if not ("))
+        self.assertEqual(result.line_map[-4:-1], [1, 2, 3])
+
+    def test_divided_term_promotes_its_running_sum(self):
+        source = '''start = int(input())
+term = start
+total = 0
+for i in range(10):
+    total += term
+    term /= 2
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("term = float(start)", body)
+        self.assertIn("total = 0.0", body)
+        body = converted_body(convert_source(source.replace("/=", "//="))[0])
+        self.assertIn("term = start\ntotal = 0\n", body)
+
+    def test_list_index_and_sentinel_rewrites_preserve_observable_values(self):
+        source = '''d = {}
+d[x == y] = 1
+xs = [-1] + [input() for _ in range(n)]
+print(xs[0])
+grid = [[-1]*n for _ in range(n)]
+grid[0][0] = "A"
+print(grid[0][1] == -1)
+dp = [[[0]*2 for _ in range(n)] for _ in range(n)]
+dp[i][j][x == y] = 1
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("d[x == y] = 1", body)
+        self.assertIn("xs = [-1]", body)
+        self.assertIn("grid[0][1] == -1", body)
+        self.assertIn("dp[i][j][int(x == y)]", body)
+
+    def test_ambiguous_conversions_keep_original_bindings(self):
+        for source in (
+            "from collections import defaultdict\ndefaultdict = foo\nfrom collections import defaultdict\n",
+            "import sys\nsys.stdin = other\nprint(sys.stdin.readline())\n",
+            "def f(k): return k & 1, k + 3\nprint(f(pow(2, 70)))\n",
+            "def f(x):\n    if x: return x, x\n    return 2, 3\n",
+            "def f():\n    global result\n    result = 1\nf()\nprint(result)\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(converted_body(convert_source(source)[0]), source)
+
+    def test_stdin_redirect_uses_the_same_stream_for_fused_and_regular_reads(self):
+        source = '''import sys
+def input(): return sys.stdin.readline().rstrip()
+if len(sys.argv) == 2: sys.stdin = open(sys.argv[1])
+x = int(input())
+print(input())
+'''
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("_p2c_stdin = sys.stdin", body)
+        self.assertIn("_p2c_stdin = open(sys.argv[1])", body)
+        self.assertIn("_p2c_readline(_p2c_stdin, size)", body)
+        self.assertIn("next(_p2c_stdin._iter()", body)
+
     def test_line_map_tracks_imports_helpers_and_memoization(self):
         source = '''#!/usr/bin/env python3
 # コメント
@@ -373,6 +437,51 @@ print(data[0] % mod)
 
 @unittest.skipUnless(shutil.which("codon") and shutil.which("pypy3"), "requires Codon and PyPy")
 class VerificationTest(unittest.TestCase):
+    def test_fractional_search_bounds_and_precise_output(self):
+        source = '''def point(x, y, t):
+    if t == 0: return x, y
+    scale = t / 3
+    a = x + 2 * scale
+    b = y - 3 * scale
+    return a, b
+def search(left, right):
+    while right - left > 0.01:
+        mid = (left + right) / 2
+        left = mid
+    return left
+print(search(0, 1.0))
+for t in range(3):
+    x, y = point(1, 2, t)
+    print(x / 7)
+for z in [0.0, -0.0, 1.0, 1e-7, 1e-4, 1e15, 1e16, 3.141592653589793]:
+    print(z)
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_large_bit_scan_and_comparison_sort(self):
+        source = '''from functools import cmp_to_key
+def highest(k):
+    pos = -1
+    best = -1
+    while k:
+        pos += 1
+        if k & 1: best = pos
+        k >>= 1
+    return best
+print(highest(pow(2, 69)), highest(13))
+def compare(a: tuple[int,int], b: tuple[int,int]):
+    x, y = rows[a]
+    u, v = rows[b]
+    return x*v - y*u
+rows = [tuple(map(int, input().split())) for _ in range(4)]
+ids = list(range(4))
+ids.sort(key=cmp_to_key(compare))
+print(*ids)
+'''
+        result = self.run_cli(source, b"1 3\n1 1\n2 6\n3 2\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_cli_build_error_includes_original_location_and_code(self):
         result = self.run_cli("import sys\ns = sys.stdin.readline()\nprint(missing_name)\n", b"")
         self.assertEqual(result.returncode, 1)

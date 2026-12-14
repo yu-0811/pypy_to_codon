@@ -121,6 +121,7 @@ ABC422 E は乱数によって複数の正答があり、直線の係数が異�
 - 実行環境向けの設定: `sys.setrecursionlimit`、`sys.set_int_max_str_digits`、`pypyjit.set_param`、`from __future__ import annotations`、`warnings.warn` の無効化・除去
 - 終了処理: `exit()` / `quit()` の変換
 - 未実装の標準機能: `math.isqrt`、`math.comb`、`math.perm`、`itertools.pairwise`、`functools.cmp_to_key`、`int.bit_count()`、`int.bit_length()` の互換実装の追加
+- 2 引数の `pow(10, -6)` など、指数が負の整数と変換時に判定できる場合は浮動小数点で計算します。指数の符号が実行時に決まる場合は変換しません。
 - べき乗剰余: 3 引数 `pow(a, b, m)` のオーバーフロー対策および負の指数（逆元）対応
 - メモ化再帰: `@functools.cache` / `@functools.lru_cache(maxsize=None)` の変換
 - 構文・データ構造: `map(...)` のアンパック、`print(*values)`、整数 `array.array` / 一部 `bytearray`、クラス定義周りの調整

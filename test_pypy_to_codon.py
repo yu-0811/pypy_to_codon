@@ -176,6 +176,16 @@ limit(1000000)
         self.assertEqual(ast.get_docstring(tree), "docs")
         self.assertIsInstance(tree.body[1], ast.FunctionDef)
 
+    def test_negative_pow_only_rewrites_builtin_with_known_negative_exponent(self):
+        source = "print(pow(10, -6), pow(x, -2), pow(10, 18), pow(x, n))\n"
+        result = convert_with_locations(source)
+        self.assertFalse(result.diagnostics)
+        self.assertIn("_p2c_negative_pow(10, -6), _p2c_negative_pow(x, -2), pow(10, 18), pow(x, n)", result.source)
+        self.assertNotIn("_p2c_negative_pow", convert_source("def pow(a, b): return a\n" + source)[0])
+        with self.assertRaisesRegex(SyntaxError, "負指数") as error:
+            convert_source("from library import *\nprint(pow(10, -6))\n")
+        self.assertEqual(error.exception.lineno, 2)
+
     def test_reports_large_powers_and_shifts_in_original_source(self):
         original = "a = 10**100\nb = -(1 << 63)\nc = 1 << 500\n"
         converted, warnings = convert_source(original)
@@ -437,6 +447,26 @@ print(data[0] % mod)
 
 @unittest.skipUnless(shutil.which("codon") and shutil.which("pypy3"), "requires Codon and PyPy")
 class VerificationTest(unittest.TestCase):
+    def test_negative_pow_search_tolerance(self):
+        source = '''def search(ng, ok):
+    while abs(ok - ng) > pow(10, -6):
+        mid = (ok + ng) / 2
+        if mid * 3 <= 7:
+            ok = mid
+        else:
+            ng = mid
+    return ok
+print(search(100000000.0, 0.0))
+for x in [-2, 0, 2]:
+    try:
+        print(pow(x, -3))
+    except ZeroDivisionError:
+        print("zero")
+print(pow(base=2, exp=-1), pow(2, -1, mod=7))
+'''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_fractional_search_bounds_and_precise_output(self):
         source = '''def point(x, y, t):
     if t == 0: return x, y

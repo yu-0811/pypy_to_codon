@@ -131,6 +131,12 @@ def {name}(rows):
         for column in range(min(map(len, rows))):
             yield [row[column] for row in rows]
 ''',
+    "negative_pow": '''
+def {name}(base: float, exp: float) -> float:
+    if base == 0.0:
+        raise ZeroDivisionError("0.0 cannot be raised to a negative power")
+    return pow(base, exp)
+''',
     "mod_pow": '''
 def {name}(base: int, exp: int, mod: int, dynamic: Literal[bool] = False) -> int:
     if mod == 0:
@@ -2417,23 +2423,34 @@ class Converter(ast.NodeVisitor):
                 dot = self.source.data.index(b".", start, self.source.span(func)[1])
                 self.source.edit(dot, end, "")
         if isinstance(func, ast.Name) and func.id in {"pow", "bytes", "bytearray"} and not self.bindings[func.id]:
-            if named(func, "pow") and len(node.args) == 2 and not node.keywords:
-                self.widen_bit_argument(node)
-            if func.id in {"bytes", "bytearray"}:
-                if not self.convert_bytes(node):
-                    self.warn(node, f"{func.id} は手動で Codon の表現に置き換えてください")
-            elif len(node.args) == 3 and not node.keywords and not self.bindings["*"]:
-                self.source.edit(*self.source.span(func), self.shim("mod_pow"))
-                modulus = node.args[2]
-                if isinstance(modulus, ast.Name) and modulus.id in self.input_integers:
-                    pos = self.source.span(modulus)[1]
-                    if self.source.data[pos:self.source.span(node)[1] - 1].strip() in (b"", b","):
-                        self.source.edit(pos, pos, ", dynamic=True")
-            elif len(node.args) >= 3 or (len(node.args) == 2 and integer_value(node.args[0]) is not None):
-                exponent = integer_value(node.args[1])
-                if exponent is not None and exponent < 0:
-                    self.warn(node, "負指数を使う pow は Codon 0.19.3 の整数版では未対応です")
+            if named(func, "pow"):
+                self.convert_pow(node)
+            elif not self.convert_bytes(node):
+                self.warn(node, f"{func.id} は手動で Codon の表現に置き換えてください")
         self.generic_visit(node)
+
+    def convert_pow(self, node):
+        args = dict(zip(("base", "exp", "mod"), node.args))
+        args.update((kw.arg, kw.value) for kw in node.keywords)
+        exponent = integer_value(args.get("exp"))
+        negative = exponent is not None and exponent < 0
+        if (self.bindings["*"] or any(isinstance(arg, ast.Starred) for arg in node.args)
+                or not args.keys() <= {"base", "exp", "mod"}):
+            if negative:
+                raise SyntaxError("負指数の pow を安全に変換できません。引数と import を明示してください",
+                                  (None, node.lineno, None, self.source.lines[node.lineno - 1]))
+            return
+        if len(node.args) == 2 and not node.keywords and not negative:
+            self.widen_bit_argument(node)
+        if args.keys() == {"base", "exp"} and negative:
+            self.source.edit(*self.source.span(node.func), self.shim("negative_pow"))
+        elif args.keys() == {"base", "exp", "mod"} and (not node.keywords or negative):
+            self.source.edit(*self.source.span(node.func), self.shim("mod_pow"))
+            modulus = args["mod"]
+            if isinstance(modulus, ast.Name) and modulus.id in self.input_integers:
+                pos = self.source.span(modulus)[1]
+                if self.source.data[pos:self.source.span(node)[1] - 1].strip() in (b"", b","):
+                    self.source.edit(pos, pos, ", dynamic=True")
 
     def convert_bytes(self, node):
         if len(node.args) != 1 or node.keywords or self.bindings["*"]:

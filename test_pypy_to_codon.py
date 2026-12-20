@@ -11,12 +11,61 @@ from pypy_to_codon import convert_source, convert_with_locations
 
 CLI = Path(__file__).with_name("pypy_to_codon.py")
 
+TREE_DP = '''n, k = map(int, input().split())
+graph = [[] for _ in range(n + 1)]
+for _ in range(n - 1):
+    a, b = map(int, input().split())
+    graph[a].append(b)
+    graph[b].append(a)
+ans = 0
+def dfs(v, parent):
+    global ans
+    dp = [1]
+    for u in graph[v]:
+        if parent == u: continue
+        sub = dfs(u, v)
+        sub.append(0)
+        if len(dp) < len(sub):
+            dp, sub = sub, dp
+        for d in range(len(sub)):
+            if 0 <= k - d < len(dp):
+                ans += sub[~d] * dp[~(k - d)]
+        for d in range(len(sub)):
+            dp[~d] += sub[~d]
+    return dp
+print(dfs(1, -1), ans)
+'''
+
 
 def converted_body(code):
     return code.split("\n\n", 1)[1]
 
 
 class ConversionTest(unittest.TestCase):
+    def test_tree_dp_uses_fresh_stack_and_preserves_merge_locations(self):
+        source = "_p2c_stack = 42\n" + TREE_DP
+        result = convert_with_locations(source)
+        body = converted_body(result.source)
+        self.assertNotIn("sub = dfs(u, v)", body)
+        self.assertIn("_p2c_stack_ = []", body)
+        merge = "        sub.append(0)"
+        self.assertEqual(result.line_map[result.source.splitlines().index(merge)],
+                         source.splitlines().index(merge) + 1)
+        self.assertEqual(convert_source(result.source)[0], result.source)
+
+    def test_tree_dp_skips_unsupported_recursion(self):
+        for source in (
+            TREE_DP.replace("dfs(u, v)", "dfs(u, parent)"),
+            TREE_DP.replace("parent == u", "parent != u"),
+            TREE_DP.replace("sub.append(0)", "if u == 2: return dp"),
+            TREE_DP.replace("sub.append(0)", "sub = dfs(u, v)"),
+            TREE_DP.replace("sub.append(0)", "v = u"),
+            TREE_DP.replace("dp = [1]", "dp = [v]"),
+            TREE_DP.replace("graph = [[]", "graph = [set()"),
+        ):
+            with self.subTest(source=source):
+                self.assertNotIn("_p2c_stack", converted_body(convert_source(source)[0]))
+
     def test_keyword_spacing_is_token_based(self):
         code = '''s = "while(x) and not(y)"
 while(x):  # not(y)
@@ -447,6 +496,13 @@ print(data[0] % mod)
 
 @unittest.skipUnless(shutil.which("codon") and shutil.which("pypy3"), "requires Codon and PyPy")
 class VerificationTest(unittest.TestCase):
+    def test_tree_dp_merges_children_after_returning_to_parent(self):
+        source = "import sys; sys.setrecursionlimit(10**6)\n" + TREE_DP
+        chain = "5000 2500\n" + "".join(f"{i} {i+1}\n" for i in range(1, 5000))
+        result = self.run_cli(source, b"2 1\n2 1\n",
+                              b"8 3\n1 2\n3 1\n4 3\n4 5\n6 3\n7 1\n7 8\n", chain.encode())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_negative_pow_search_tolerance(self):
         source = '''def search(ng, ok):
     while abs(ok - ng) > pow(10, -6):

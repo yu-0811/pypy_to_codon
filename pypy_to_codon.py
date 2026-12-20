@@ -1150,10 +1150,91 @@ class Converter(ast.NodeVisitor):
             return
         self.prepare_sequences(node.body)
         self.prepare_signature(node)
+        if node in self.plain_functions:
+            self.convert_tree_dp(node)
         for child in ast.iter_child_nodes(node):
             reference = child.func if isinstance(child, ast.Call) else child
             if reference not in self.cache_references:
                 self.visit(child)
+
+    def convert_tree_dp(self, function):
+        """Replace a parent-skipping DFS with a stack of suspended merge loops."""
+        args = function.args
+        if (len(args.args) != 2 or args.posonlyargs or args.vararg or args.kwonlyargs or args.kwarg
+                or len(function.body) < 3 or self.bindings["len"] or self.bindings["*"]
+                or DYNAMIC_LOOKUP & self.loaded_names):
+            return
+        vertex, parent = (arg.arg for arg in args.args)
+        *prefix, init, loop, result = function.body
+        state = assignment_name(init)
+        if (not state or not isinstance(init.value, ast.List) or not init.value.elts
+                or not all(isinstance(item, ast.Constant) for item in init.value.elts)
+                or not all(isinstance(stmt, ast.Global) for stmt in prefix)
+                or not isinstance(result, ast.Return) or not named(result.value, state)
+                or not isinstance(loop, ast.For) or loop.orelse or len(loop.body) < 2
+                or not isinstance(loop.target, ast.Name) or not isinstance(loop.iter, ast.Subscript)
+                or not named(loop.iter.slice, vertex) or not isinstance(loop.iter.value, ast.Name)):
+            return
+        graph, child = loop.iter.value.id, loop.target.id
+        guard, descend = loop.body[:2]
+        value = assignment_name(descend)
+        if (not value or len({vertex, parent, child, state, value, graph}) != 6
+                or not called(descend.value, function.name) or descend.value.keywords
+                or len(descend.value.args) != 2 or not named(descend.value.args[0], child)
+                or not named(descend.value.args[1], vertex)):
+            return
+        match guard:
+            case ast.If(test=ast.Compare(left=ast.Name(id=left), ops=[ast.Eq()],
+                                         comparators=[ast.Name(id=right)]),
+                        body=[ast.Continue()], orelse=[]):
+                if {left, right} != {parent, child}:
+                    return
+            case _:
+                return
+        # Index only known adjacency lists. The saved list and index stand in
+        # for the original iterator, even if a merge changes the graph.
+        if self.bindings[graph] != 1 or not any(
+                assignment_name(stmt) == graph and isinstance(stmt.value, ast.ListComp)
+                and isinstance(stmt.value.elt, ast.List) for stmt in self.tree.body):
+            return
+        # On return the current vertex becomes the parent's loop variable.
+        if any(isinstance(item, (ast.Return, ast.Break, ast.Yield, ast.YieldFrom, ast.Lambda,
+                                 ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+               or named(item, vertex) and not isinstance(item.ctx, ast.Load)
+               or named(item, function.name) and item is not descend.value.func
+               for item in ast.walk(loop)):
+            return
+        if any(name in {state, child, value} for stmt in prefix for name in stmt.names):
+            return
+        indent = self.source.indentation(loop)
+        inner = self.source.indentation(descend)
+        start, end = self.source.span(loop)[0], self.source.span(descend)[1]
+        if (not indent or indent.strip() or inner.strip() or not inner.startswith(indent)
+                or self.source.comments_in(start, end) or init.lineno != init.end_lineno):
+            return
+        nested = inner + inner[len(indent):]
+        stack = self.fresh_name("stack")
+        edges = self.fresh_name("edges")
+        index = self.fresh_name("index")
+        frame = f"{vertex}, {parent}, {state}, {edges}, {index}"
+        self.source.edit(start, end, f"""{stack} = []
+{indent}{edges} = {graph}[{vertex}]
+{indent}{index} = 0
+{indent}while True:
+{inner}if {index} < len({edges}):
+{nested}{child} = {edges}[{index}]
+{nested}{index} += 1
+{nested}if {left} == {right}: continue
+{nested}{stack}.append(({frame}))
+{nested}{vertex}, {parent} = {child}, {vertex}
+{nested}{self.source.segment(init)}
+{nested}{edges} = {graph}[{vertex}]
+{nested}{index} = 0
+{nested}continue
+{inner}if not {stack}: break
+{inner}{child}, {value} = {vertex}, {state}
+{inner}{frame} = {stack}.pop()""")
+        self.warn(function, "木 DP の再帰呼び出しを明示的なスタックに変換しました")
 
     def prepare_signature(self, node):
         self.convert_keyword_only(node)

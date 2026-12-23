@@ -149,6 +149,35 @@ print(10**10 * 10**10)
         self.assertIn("__int128", diagnostics[-1].message)
 
     @unittest.skipUnless(shutil.which("g++"), "requires GNU C++20")
+    def test_fixed_input_rows_extrema_and_digits(self):
+        source = '''import sys
+def read(): return sys.stdin.readline().rstrip()
+def li(): return list(map(int, read().split()))
+rows = [li() for _ in range(3)]
+rows.sort()
+for i, (x, y) in enumerate(reversed(rows)):
+    print(i, x, y)
+print(min(li()), max(map(int, input().split())), sum(li()))
+for _ in range(2):
+    print(int(input()))
+s = read()
+print(int(s[-1]), int(s[0]), int(s))
+def digits(): return list(map(int, s.split()))
+def show(s: str): print(sum(digits()))
+show("42")
+'''
+        code, _ = convert_source(source, target="cpp")
+        self.assertIn("tuple_cat(py_unpack<2>(py_int_line()))", code)
+        self.assertIn("py_extreme_ints<false>", code)
+        self.assertIn("py_extreme_ints<true>", code)
+        self.assertIn("py_digit(v_s.back())", code)
+        self.assertNotIn("vector<vector<long long>>", code)
+        self.assertIn("v_digits()", code)
+        self.verify(source, ["2 0\n-5 2\r\n2 +7\n13 6 9\n-12 -17\n1 -1\n +42\r\n-7\n987"])
+        mutable = source.replace("rows.sort()", "rows[0][0] += 3")
+        self.assertIn("vector<vector<long long>> v_rows", convert_source(mutable, target="cpp")[0])
+
+    @unittest.skipUnless(shutil.which("g++"), "requires GNU C++20")
     def test_fast_paths_match_python(self):
         source = r'''from math import isqrt
 def pair(): return map(int, input().split())

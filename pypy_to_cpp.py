@@ -176,6 +176,20 @@ string py_input(bool keep_newline = false) {
     return line;
 }
 ''',
+    "int_line": '''
+// Consumed by py_scan before the next read. Whitespace includes the line ending.
+string_view py_int_line() {
+    static string line;
+    if (!getline(cin, line)) return {};
+    return line;
+}
+''',
+    "digit": '''
+long long py_digit(char c) {
+    if (c < '0' || c > '9') throw invalid_argument("invalid digit");
+    return c - '0';
+}
+''',
     "scan": '''
 template<class Emit>
 void py_scan(string_view line, Emit emit) {
@@ -218,6 +232,19 @@ long long py_sum_ints(string_view line) {
     long long total = 0;
     py_scan(line, [&](long long x) { total += x; });
     return total;
+}
+''',
+    "extreme_ints": '''
+template<bool Max>
+long long py_extreme_ints(string_view line) {
+    long long best = 0;
+    bool found = false;
+    py_scan(line, [&](long long x) {
+        if (!found || (Max ? x > best : x < best)) best = x;
+        found = true;
+    });
+    if (!found) throw invalid_argument("empty sequence");
+    return best;
 }
 ''',
     "split": '''
@@ -1098,8 +1125,8 @@ class CppConverter:
             params[arg.arg] = {"int": INT, "str": STRING, "bool": BOOL, "float": FLOAT}[name]
         child = self.child_scope()
         self.int_readers.pop(node.name, None)
-        if not params and not cached and (line := self.int_line(single_return_expression(node))) is not None:
-            # Inline simple contest readers such as def ms(): return map(int, input().split()).
+        if not params and not cached and (line := self.int_line(single_return_expression(node), inline=True)) is not None:
+            # Only inline standard input. A captured string may be shadowed at the call site.
             self.int_readers[node.name] = line
             return
         cpp_name = self.fresh() if node.name in self.functions else f"v_{node.name}"
@@ -1328,15 +1355,24 @@ class CppConverter:
         result = CONSTANT_OPS[op](a, b)
         return result if 0 <= result < 1 << 63 else None
 
-    def int_line(self, node):
+    def stdin_line(self, line):
+        parsed = self.program.integer_read(line)
+        if parsed:
+            read, _ = parsed
+            if self.program.builtin(read.func, "input") or self.program.safe_path(read.func) in READLINES:
+                return Value(f"{self.helper('int_line')}()", STRING)
+
+    def int_line(self, node, *, inline=False):
         if not isinstance(node, ast.Call) or node.keywords:
             return None
         if not node.args:
             return self.int_readers.get(dotted(node.func))
+        if self.program.builtin(node.func, "list") and len(node.args) == 1:
+            return self.int_line(node.args[0], inline=inline)
         line = self.program.split_integers(node)
         if line is not None:
             self.helper("scan")
-            return self.expr(line)
+            return self.stdin_line(line) or (None if inline else self.expr(line))
 
     def expr(self, node):
         if isinstance(node, ast.Name):
@@ -1653,6 +1689,8 @@ class CppConverter:
 
     def cast(self, node, name, item):
         if name == "int":
+            if item.character:
+                return Value(f"{self.helper('digit')}({item.character})", INT)
             code = f"stoll({item})" if item.type == STRING else f"static_cast<long long>({item})"
             return Value(code, INT)
         if name == "float":
@@ -1915,17 +1953,28 @@ class CppConverter:
             base = self.variables.get(node.func.value.id)
             if base and base.type.kind in self.program.libraries.classes and not node.keywords:
                 return self.library_method(node, base, node.func.attr)
+        if (self.program.builtin(node.func, "int") and len(node.args) == 1 and not node.keywords
+                and isinstance(node.args[0], ast.Call) and self.program.repeated_read(node)
+                and (line := self.stdin_line(node.args[0])) is not None):
+            self.helper("scan")
+            return Value(f"{self.helper('unpack')}<1>({line})[0]", INT)
         if (line := self.int_line(node)) is not None:
+            parent = self.program.parents[node]
+            if (isinstance(parent, ast.ListComp) and parent.elt is node
+                    and self.program.integer_list_map(node) is not None
+                    and (width := self.program.fixed_row_width(parent))):
+                self.warnings.append((node.lineno, f"各行を {width} 個の整数のタプルとして読み込み、入力時に長さを検査します"))
+                return Value(f"tuple_cat({self.helper('unpack')}<{width}>({line}))", Type("tuple", (INT,) * width))
             return Value(f"{self.helper('ints')}({line})", Type("vector", (INT,)))
         if name == "tuple" and self.program.builtin(node.func, "tuple") and len(node.args) == 1 and not node.keywords:
             parent = self.program.parents[node]
-            if isinstance(parent, ast.ListComp) and parent.elt is node and self.int_line(node.args[0]) is not None:
+            if (isinstance(parent, ast.ListComp) and parent.elt is node
+                    and (line := self.int_line(node.args[0])) is not None):
                 rows = assignment_name(self.program.parents[parent])
                 if rows and self.program.bindings[rows] == 1:
                     widths = set(row_widths(self.program.parents, rows))
                     if len(widths) == 1 and 1 <= (width := widths.pop()) <= 32:
-                        seq = self.expr(node.args[0])
-                        return Value(f"{self.helper('fixed_tuple')}<{width}>({seq})", Type("tuple", (INT,) * width))
+                        return Value(f"tuple_cat({self.helper('unpack')}<{width}>({line}))", Type("tuple", (INT,) * width))
             if (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute)
                     and parent.func.attr in {"apply", "apply_point", "set"} and parent.args and parent.args[-1] is node):
                 tree = self.variables.get(dotted(parent.func.value))
@@ -1938,6 +1987,10 @@ class CppConverter:
         if (name in ("any", "all") and len(node.args) == 1 and not node.keywords
                 and isinstance(node.args[0], ast.GeneratorExp) and self.program.builtin(node.func, name)):
             return self.child_scope().comprehension(node.args[0], reduction=name)
+        if (name in ("min", "max") and self.program.builtin(node.func, name) and len(node.args) == 1
+                and not node.keywords and (line := self.int_line(node.args[0])) is not None):
+            maximum = "true" if name == "max" else "false"
+            return Value(f"{self.helper('extreme_ints')}<{maximum}>({line})", INT)
         if name == "sum" and len(node.args) == 1 and not node.keywords and name not in self.functions:
             seq = node.args[0]
             if (called(seq, "range") and len(seq.args) == 1 and not seq.keywords

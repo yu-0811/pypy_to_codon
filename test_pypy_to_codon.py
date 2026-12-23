@@ -404,6 +404,23 @@ for x, y in rows: print(x, y)
                 self.assertIn("a, b = _p2c_unpack(ms(), 2)", body)
                 self.assertNotIn("_p2c_input_ints", body)
 
+    def test_input_rows_need_a_full_pass_and_no_escaping_lists(self):
+        head = "def li(): return list(map(int, input().split()))\nrows = [li() for _ in range(3)]\n"
+        loop = "for x, y in rows: print(x, y)\n"
+        for use in (loop, "rows.sort()\nfor i, (x, y) in enumerate(reversed(rows)): print(i, x, y)\n",
+                    "x, y = rows[0]\nfor x, y in rows[::-1]: print(x, y)\n"):
+            body = converted_body(convert_source(head + use)[0])
+            self.assertIn("rows = [_p2c_input_ints(_p2c_input_line(), 2)", body)
+        for use in ("other = rows\n" + loop, "rows[1][0] += 1\n" + loop, "print(rows)\n" + loop,
+                    "for x, *y in rows: pass\n", "for x, y in rows: break\n",
+                    "if ok:\n    " + loop, "if ok: exit()\n" + loop, "x, y, z = rows[1]\n" + loop,
+                    "for x, y in rows[1:]: pass\n", "rows.sort(key=f)\n" + loop):
+            with self.subTest(use=use):
+                self.assertIn("rows = [li()", converted_body(convert_source(head + use)[0]))
+        for read in ('input("prompt")', 'sys.stdin.readline(6)'):
+            body = converted_body(convert_source("import sys\n" + head.replace("input()", read) + loop)[0])
+            self.assertIn("rows = [li()", body)
+
     def test_single_integer_reads_keep_trimming_and_skip_ambiguous_calls(self):
         source = '''import sys
 def read(): return sys.stdin.readline().rstrip()
@@ -894,6 +911,32 @@ print(*(x * 2 for x in range(8)), sep=".")
 '''
         data = (b"\n-3 5 +42\n7 7 5 -2\n0 2 1 2\n-3 2\n4 5\n0 9 3\n"
                 b"0 -1 9223372036854775807 -9223372036854775808")
+        result = self.run_cli(source, data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_fixed_rows_extrema_digits_and_eof(self):
+        source = '''def ms(): return map(int, input().split())
+def li(): return list(ms())
+rows = [li() for _ in range(3)]
+rows.sort()
+for i, (x, y) in enumerate(reversed(rows)):
+    print(i, x, y)
+print(min(li()), max(ms()), sum(li()))
+tokens = input().split()
+nums = [17]
+print(int(tokens[0]), int(tokens[1][-1]), int(nums[0]))
+for _ in range(2):
+    print(int(input()))
+try:
+    print(min(ms()))
+except ValueError:
+    print("empty")
+try:
+    print(sum(ms()))
+except EOFError:
+    print("eof")
+'''
+        data = b"2 0\n-5 2\r\n2 +7\n13 6 9\n-12 -17\n1 -1\n-123 789\n +42\r\n-7\n \t\n"
         result = self.run_cli(source, data)
         self.assertEqual(result.returncode, 0, result.stderr)
 

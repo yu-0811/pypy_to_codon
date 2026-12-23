@@ -229,11 +229,30 @@ def {name}(size: int):
         raise ValueError("negative count")
     return [0] * size
 ''',
+    "input_line": '''
+def {name}():
+    # Like input(), flush before each read. Parse the borrowed line immediately.
+    import sys
+    sys.stderr.flush()
+    sys.stdout.flush()
+    line = next(sys.stdin._iter(), "")
+    if not line:
+        raise EOFError("EOF when reading a line")
+    return line
+''',
+    "digit": '''
+def {name}(item):
+    if isinstance(item, str) and len(item) == 1:
+        code = int(item.ptr[0])
+        if 48 <= code <= 57:
+            return code - 48
+    return int(item)
+''',
     "input_ints": '''
 def {name}(text: str, count: Literal[int] = -1, mode: Literal[str] = "list"):
     # Small fixed-width reads can return a tuple without allocating a list.
     fixed: Literal[bool] = count > 0 and count <= 32
-    if mode == "sum":
+    if mode == "sum" or mode == "min" or mode == "max":
         values = 0
     elif mode == "set":
         values = set[int]()
@@ -273,6 +292,12 @@ def {name}(text: str, count: Literal[int] = -1, mode: Literal[str] = "list"):
             raise ValueError("too many values to unpack")
         if mode == "sum":
             values += value
+        elif mode == "min":
+            if not size or value < values:
+                values = value
+        elif mode == "max":
+            if not size or value > values:
+                values = value
         elif mode == "set":
             values.add(value)
         elif fixed:
@@ -282,6 +307,8 @@ def {name}(text: str, count: Literal[int] = -1, mode: Literal[str] = "list"):
         size += 1
     if count >= 0 and size != count:
         raise ValueError("not enough values to unpack")
+    if (mode == "min" or mode == "max") and not size:
+        raise ValueError(mode + "() arg is an empty sequence")
     if mode == "sorted" or mode == "reversed":
         values.sort(reverse=mode == "reversed")
     if fixed:
@@ -1881,18 +1908,19 @@ class Converter(ast.NodeVisitor):
         return name in self.iterator_functions or (name in ITERATOR_BUILTINS and not self.bindings[name])
 
     def integer_input_line(self, read, *, split=True):
-        line = self.program.no_arg_return(read) or read
-        suffix = ""
-        if (isinstance(line, ast.Call) and isinstance(line.func, ast.Attribute)
-                and line.func.attr in {"strip", "rstrip"} and not line.args and not line.keywords):
-            # split() ignores whitespace. A direct int() may quote the text in an error.
-            if not split:
-                suffix = f".{line.func.attr}()"
-            line = line.func.value
-        if not isinstance(line, ast.Call) or line.args or line.keywords:
-            return None
-        if split and called(line, "input") and not self.bindings["input"]:
-            return "input()"
+        parsed = self.program.integer_read(read)
+        if not parsed:
+            return
+        line, trim = parsed
+        # split() ignores whitespace. A direct int() may quote the text in an error.
+        suffix = f".{trim}()" if trim and not split else ""
+        if self.program.builtin(line.func, "input"):
+            if (not self.bindings["next"] and not self.program.stdin_redirect
+                    and not self.mutated_paths.intersection({STDIN, "sys.stdout", "sys.stderr"})
+                    and (split or self.program.repeated_read(read))):
+                ending = "" if split else r'.rstrip("\r\n")'
+                return f"{self.shim('input_line')}(){ending}{suffix}"
+            return "input()" if split else None
         reader = self.reader_aliases.get(line.func, line.func)
         # File._iter yields a view of the getline buffer. Only an immediate
         # parse is safe because the next read can overwrite that buffer.
@@ -1925,6 +1953,8 @@ class Converter(ast.NodeVisitor):
         if not (self.program.safe_path(reader) in READERS or called(read, "input") and not self.bindings["input"]):
             return False
         read_start, read_end = self.source.span(read)
+        if not start <= read_start <= read_end <= end:
+            return False  # The read belongs to a helper, not this call site.
         if self.source.comments_in(start, read_start) or self.source.comments_in(read_end, end):
             return False
         self.source.edit(start, read_start, f"{self.shim('input_ints')}(")
@@ -1961,6 +1991,13 @@ class Converter(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ListComp(self, node):
+        mapped = self.program.integer_list_map(node.elt)
+        if mapped is not None and (width := self.program.fixed_row_width(node)):
+            if self.convert_integer_input(node.elt, mapped, width):
+                self.warn(node, f"各行を {width} 個の整数のタプルとして読み込み、入力時に長さを検査します")
+                for generator in node.generators:
+                    self.visit(generator)
+                return
         gen = node.generators[0]
         if (len(node.generators) == 1 and not gen.ifs and not gen.is_async
                 and isinstance(gen.target, ast.Name) and called(gen.iter, "range")
@@ -2127,10 +2164,10 @@ class Converter(ast.NodeVisitor):
 
     def visit_Call(self, node):
         func = node.func
-        if (isinstance(func, ast.Name) and func.id in {"min", "max"} and not self.bindings[func.id]
-                and len(node.args) == 1 and not node.keywords
-                and self.convert_integer_input(node.args[0], node.args[0])):
-            return
+        if (self.program.builtin(func, "int") and len(node.args) == 1 and not node.keywords
+                and isinstance(node.args[0], ast.Subscript) and not isinstance(node.args[0].slice, ast.Slice)
+                and not any(self.bindings[n] for n in ("str", "len", "isinstance"))):
+            self.replace(func, self.shim("digit"))
         if (named(func, "list") and len(node.args) == 1 and not node.keywords
                 and called(node.args[0], "range")
                 and not any(self.bindings[n] for n in ("list", "range", "Array", "*"))):
@@ -2158,7 +2195,7 @@ class Converter(ast.NodeVisitor):
                 self.replace(func, "list")
                 self.wrap(keys.args[0], "(", "), None")
                 self.warn(node, "dict.fromkeys のキーを可変長のリストで受け取ります")
-        if (isinstance(func, ast.Name) and func.id in {"list", "sum", "set", "sorted"}
+        if (isinstance(func, ast.Name) and func.id in {"list", "sum", "min", "max", "set", "sorted"}
                 and not self.bindings[func.id] and len(node.args) == 1):
             mode = func.id
             if node.keywords:
@@ -2169,7 +2206,10 @@ class Converter(ast.NodeVisitor):
                     return
                 if option.value.value:
                     mode = "reversed"
-            if self.convert_integer_input(node, node.args[0], mode=mode):
+            mapped = node.args[0]
+            if mode in {"min", "max", "sum"}:
+                mapped = self.program.integer_list_map(mapped) or mapped
+            if self.convert_integer_input(node, mapped, mode=mode):
                 return
         if self.program.builtin(func, "exit") or self.program.builtin(func, "quit"):
             self.source.edit(*self.source.span(func), self.shim("exit"))

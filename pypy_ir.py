@@ -447,6 +447,97 @@ class Program:
                 and isinstance(split.func, ast.Attribute) and split.func.attr == "split"):
             return split.func.value
 
+    def integer_read(self, read):
+        """Identify a no-argument read, keeping any whitespace trim for scalar int()."""
+        line = self.no_arg_return(read) or read
+        trim = ""
+        if (isinstance(line, ast.Call) and isinstance(line.func, ast.Attribute)
+                and line.func.attr in {"strip", "rstrip"} and not line.args and not line.keywords):
+            trim = line.func.attr
+            line = line.func.value
+        if isinstance(line, ast.Call) and not line.args and not line.keywords:
+            return line, trim
+
+    def repeated_read(self, node):
+        while node in self.parents:
+            node = self.parents[node]
+            if isinstance(node, (ast.For, ast.While, ast.FunctionDef, ast.ListComp, ast.SetComp,
+                                 ast.DictComp, ast.GeneratorExp)):
+                return True
+        return False
+
+    def integer_list_map(self, node):
+        """Unwrap list(map(...)), list(ms()) or a one-line li() reader."""
+        value = self.no_arg_return(node) or node
+        if called(value, "list") and len(value.args) == 1 and not value.keywords:
+            mapped = value.args[0]
+            if self.split_integers(self.no_arg_return(mapped) or mapped) is not None:
+                return mapped
+
+    def row_unpack(self, ref):
+        """Return the statement and unpack target for rows[i] or a loop over rows."""
+        parent = self.parents[ref]
+        seq = ref
+        if isinstance(parent, ast.Subscript) and parent.value is ref and isinstance(parent.ctx, ast.Load):
+            part = parent.slice
+            if not isinstance(part, ast.Slice):
+                stmt = self.parents[parent]
+                if isinstance(stmt, ast.Assign) and stmt.value is parent and len(stmt.targets) == 1:
+                    return stmt, stmt.targets[0]
+                return
+            if part.lower is None and part.upper is None and integer_value(part.step) == -1:
+                seq = parent
+        elif (called(parent, "reversed") and self.builtin(parent.func, "reversed")
+              and parent.args == [ref] and not parent.keywords):
+            seq = parent
+        loop = self.parents[seq]
+        enum = (called(loop, "enumerate") and self.builtin(loop.func, "enumerate")
+                and loop.args == [seq] and not loop.keywords)
+        if enum:
+            seq, loop = loop, self.parents[loop]
+        if not isinstance(loop, ast.For) or loop.iter is not seq:
+            return
+        target = loop.target
+        if enum:
+            if not isinstance(target, ast.Tuple) or len(target.elts) != 2:
+                return
+            target = target.elts[1]
+        return loop, target
+
+    def fixed_row_width(self, rows):
+        """List rows may become tuples only if their representation never escapes."""
+        assignment = self.parents[rows]
+        name = assignment_name(assignment)
+        if not name or self.bindings[name] != 1 or DYNAMIC_LOOKUP & self.loaded_names:
+            return
+        scope = self.parents[assignment]
+        if not isinstance(scope, (ast.Module, ast.FunctionDef)):
+            return
+        widths = set()
+        traversed = False
+        for ref in self.uses_of(name):
+            parent = self.parents[ref]
+            if isinstance(parent, ast.Attribute) and parent.attr == "sort":
+                call = self.parents[parent]
+                if isinstance(call, ast.Call) and call.func is parent and not call.args and not call.keywords:
+                    continue
+            unpack = self.row_unpack(ref)
+            if not unpack:
+                return
+            stmt, target = unpack
+            if not isinstance(target, ast.Tuple) or not all(isinstance(t, ast.Name) for t in target.elts):
+                return
+            widths.add(len(target.elts))
+            # A conditional or partial pass doesn't establish the width of every row.
+            if isinstance(stmt, ast.For) and self.parents[stmt] is scope and stmt.lineno > assignment.lineno:
+                through_loop = scope.body[scope.body.index(assignment) + 1:scope.body.index(stmt) + 1]
+                if not any(isinstance(n, (ast.Break, ast.Return, ast.Raise, ast.Yield, ast.YieldFrom))
+                           or called(n, "exit") or called(n, "quit") or self.safe_path(n) == "sys.exit"
+                           for n in function_body_nodes(through_loop)):
+                    traversed = True
+        if traversed and len(widths) == 1 and 1 <= (width := widths.pop()) <= 32:
+            return width
+
     def print_as_string(self, values):
         """Identify the integer arm of a directly printed mixed comprehension."""
         if (isinstance(values, (ast.ListComp, ast.GeneratorExp)) and isinstance(values.elt, ast.IfExp)

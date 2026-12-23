@@ -15,6 +15,109 @@ from pypy_ir import (
 
 # Only include the functions needed by this submission.
 HELPERS = {
+    "choices": '''
+// Keep one row and advance its suffix in itertools order, last index first.
+template<bool Product, class T>
+struct py_choices {
+    vector<T> pool, row;
+    vector<size_t> pos;
+    bool valid = true;
+    py_choices(vector<T> values, long long r) : pool(move(values)) {
+        if (r < 0) throw invalid_argument("negative repeat");
+        if (Product ? r && pool.empty() : size_t(r) > pool.size()) {
+            valid = false;
+            return;
+        }
+        pos.resize(r);
+        row.reserve(r);
+        for (long long i = 0; i < r; ++i) {
+            if constexpr (!Product) pos[i] = i;
+            row.push_back(pool[pos[i]]);
+        }
+    }
+    void advance() {
+        for (size_t i = pos.size(); i-- > 0;) {
+            size_t limit = Product ? pool.size() : pool.size() - pos.size() + i + 1;
+            if (++pos[i] == limit) continue;
+            row[i] = pool[pos[i]];
+            for (size_t j = i + 1; j < pos.size(); ++j) {
+                pos[j] = Product ? 0 : pos[j - 1] + 1;
+                row[j] = pool[pos[j]];
+            }
+            return;
+        }
+        valid = false;
+    }
+};
+''',
+    "iter": '''
+template<class Seq>
+struct py_iter {
+    Seq items;
+    size_t i = 0;
+    bool more() const { return i < items.size(); }
+    auto next() {
+        if (!more()) throw out_of_range("StopIteration");
+        if constexpr (is_same_v<remove_cvref_t<Seq>, string>)
+            return string(1, items[i++]);
+        else
+            return typename remove_cvref_t<Seq>::value_type(items[i++]);
+    }
+};
+template<class Seq> py_iter(Seq&&) -> py_iter<Seq>;
+''',
+    "pop_at": '''
+template<class T>
+typename T::value_type py_pop_at(T& a, long long i) {
+    if (i < 0) i += static_cast<long long>(a.size());
+    if (i < 0 || size_t(i) >= a.size()) throw out_of_range("pop index");
+    typename T::value_type result = move(a[i]);
+    a.erase(a.begin() + i);
+    return result;
+}
+''',
+    "inverse": '''
+long long py_inverse(long long x, long long mod) {
+    if (mod <= 0) throw domain_error("expected positive modulus");
+    x %= mod;
+    if (x < 0) x += mod;
+    long long a = mod, b = x, u = 0, v = 1;
+    while (b) {
+        long long q = a / b;
+        tie(a, b) = pair{b, a - q * b};
+        tie(u, v) = pair{v, u - q * v};
+    }
+    if (a != 1) throw domain_error("base is not invertible");
+    return u < 0 ? u + mod : u;
+}
+''',
+    "comb": '''
+long long py_comb(long long n, long long k) {
+    if (n < 0 || k < 0) throw domain_error("negative comb argument");
+    if (k > n) return 0;
+    k = min(k, n - k);
+    if (k == 0) return 1;
+    if (k == 1) return n;
+    if (k == 2) return (n & 1) ? n * ((n-1)/2) : (n/2) * (n-1);
+    if (k == 3) {
+        long long a = n, b = n - 1, c = n - 2;
+        ((a & 1) ? b : a) /= 2;
+        (a % 3 == 0 ? a : b % 3 == 0 ? b : c) /= 3;
+        return a * b * c;
+    }
+    long long result = 1;
+    for (long long i = 1; i <= k; ++i)
+        result = __int128_t(result) * (n - k + i) / i;
+    return result;
+}
+''',
+    "randint": '''
+long long py_randint(long long lo, long long hi) {
+    static mt19937_64 engine(random_device{}());
+    if (hi < lo) throw invalid_argument("empty random range");
+    return uniform_int_distribution<long long>(lo, hi)(engine);
+}
+''',
     "float": '''
 string py_float(double x) {
     if (!isfinite(x)) return isnan(x) ? "nan" : x < 0 ? "-inf" : "inf";
@@ -413,6 +516,12 @@ class CppConverter:
         self.loads = Counter({name: len(refs) for name, refs in program.uses.items()})
         self.loads.update(n.target.id for n in program.parents
                           if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name))
+        # Repeating the exact same import is common in concatenated snippets.
+        imports = Counter((a.asname or a.name, f"{s.module}.{a.name}")
+                          for s in tree.body if isinstance(s, ast.ImportFrom) and not s.level and s.module
+                          for a in s.names if a.name != "*")
+        self.repeated_imports = {var: path for (var, path), n in imports.items()
+                                 if n > 1 and n == program.bindings[var] and not program.bindings["*"]}
         self.list_params = {param for _, param in program.list_arguments_for_string_parameters()}
         self.string_inputs = {assignment_name(n) for n in program.parents
                               if assignment_name(n) and called(n.value, "input")}
@@ -441,6 +550,7 @@ class CppConverter:
             self.helpers = {}
             self.warnings = list(program.libraries.warnings)
             self.callbacks = {}
+            self.redirect = False
             self.lines = []
             self.indent = 1
             self.variables = {}
@@ -468,7 +578,8 @@ class CppConverter:
             preamble += cpp_source(program.libraries.classes)
         for helper in self.helpers.values():
             preamble += helper + "\n\n"
-        preamble += "int main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n"
+        params = "int argc, char** argv" if self.redirect else ""
+        preamble += "int main(" + params + ") {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n"
         code = preamble + "".join(line + "\n" for line, _ in self.lines) + "    return 0;\n}\n"
         locations = [None] * preamble.count("\n") + [loc for _, loc in self.lines] + [None] * 3
         return code, locations
@@ -523,6 +634,26 @@ class CppConverter:
         elif not (expected == INT and actual == BOOL or expected == FLOAT and actual in NUMBERS):
             self.fail(node, f"{expected} と {actual} の型の混在")
 
+    def scope_hints(self, nodes):
+        # A literal zero may also be a floating-point search bound. Track
+        # assignments from true division and math functions within this scope.
+        self.float_names = set()
+        self.list_names = set()
+        assigns = [(assignment_name(n), n.value) for n in nodes if assignment_name(n)]
+        for name, value in assigns:
+            if isinstance(value, ast.List) and not value.elts and name in self.single_write:
+                self.list_names.add(name)
+            if (isinstance(value, ast.BinOp) and isinstance(value.op, ast.Div)
+                    or isinstance(value, ast.Call) and self.program.safe_path(value.func) in
+                    ("math.hypot", "math.sqrt", "time.time")):
+                self.float_names.add(name)
+        for name, value in assigns:
+            if dotted(value) in self.float_names:
+                self.float_names.add(name)
+        for name, value in assigns:
+            if name in self.float_names and isinstance(value, ast.Constant) and self.constant(value) == 0:
+                self.float_initializers.add(value)
+
     def scope(self, body, params=(), plan=None):
         # Python if/for/while blocks share their enclosing function's locals.
         start = len(self.lines)
@@ -532,6 +663,7 @@ class CppConverter:
         self.depth = self.indent
         self.float_initializers = set()
         nodes = list(function_body_nodes(body))
+        self.scope_hints(nodes)
         if any(isinstance(n, ast.AugAssign) and isinstance(n.op, ast.Div) for n in nodes):
             assignments = {assignment_name(n): n.value for n in nodes if assignment_name(n)}
             for update, initial, total in self.program.divided_sums(nodes, binding_counts(nodes), assignments):
@@ -659,8 +791,9 @@ class CppConverter:
                 identifier = self.fresh() if name in self.variables or name == "_" else "v_" + name
                 self.variables[name] = Value(identifier, value.type)
                 if self.indent == self.depth:
-                    prefix = "auto " if value.type.kind in self.program.libraries.classes else f"{value.type} "
-                elif value.type.kind in self.program.libraries.classes:
+                    implicit = value.type.kind in self.program.libraries.classes or value.type.kind == "py_iter"
+                    prefix = "auto " if implicit else f"{value.type} "
+                elif value.type.kind in self.program.libraries.classes or value.type.kind == "py_iter":
                     self.fail(node, "ブロック内でのライブラリの初期化")
                 else:
                     declaration = f"{value.type} {identifier}{{}};"
@@ -778,6 +911,13 @@ class CppConverter:
             else:
                 self.emit(f"{self.expr(call)};", node)
         elif isinstance(node, ast.If):
+            redirect = self.program.stdin_redirect
+            if (redirect and node.body == [redirect[1]] and not node.orelse
+                    and not self.program.bindings["len"] and ast.unparse(node.test) == "len(sys.argv) == 2"
+                    and ast.unparse(redirect[1].value) == "open(sys.argv[1])" and dotted(redirect[2]) == "sys.stdin"):
+                self.redirect = True
+                self.emit('if (argc == 2 && !freopen(argv[1], "r", stdin)) return 1;', node)
+                return
             self.emit(f"if ({self.truth(self.expr(node.test))}) {{", node)
             self.indent += 1
             self.block(node.body)
@@ -818,6 +958,11 @@ class CppConverter:
             self.captured.update(n.id for n in ast.walk(node) if isinstance(n, ast.Name))
             # Instantiate tree operations at the constructor, when T and F are known.
             refs = self.program.uses.get(node.name, ())
+            if (not refs and node in self.program.plain_functions and not node.args.defaults
+                    and not node.args.kwonlyargs and not node.args.posonlyargs
+                    and not any(isinstance(n, ast.Call) for part in [node.args, node.returns] if part
+                                for n in ast.walk(part))):
+                return
             if (self.program.libraries.classes and not node.decorator_list
                     and not node.args.defaults and not node.args.kwonlyargs
                     and all(isinstance(parent := self.program.parents[r], ast.Call)
@@ -857,8 +1002,17 @@ class CppConverter:
         for index, arg in enumerate(args.args):
             if not arg.annotation and not inferred and callsites:
                 actuals = [c.args[index] for c in callsites if len(c.args) > index]
+                if len(actuals) == len(callsites) and all(dotted(a) in self.float_names for a in actuals):
+                    params[arg.arg] = FLOAT
+                    continue
+                if (len(actuals) == len(callsites) and all(dotted(a) in self.list_names for a in actuals)
+                        and any(isinstance(n, ast.For) and dotted(n.iter) == arg.arg for n in ast.walk(node))):
+                    params[arg.arg] = Type("vector", (INT,))
+                    continue
                 if len(actuals) == len(callsites) and all(
-                        called(a, "input") or dotted(a) in self.string_inputs for a in actuals):
+                        called(a, "input") or dotted(a) in self.string_inputs
+                        or isinstance(a, ast.Subscript) and isinstance(a.slice, ast.Slice)
+                        and dotted(a.value) in self.string_inputs for a in actuals):
                     params[arg.arg] = STRING
                     continue
                 uses = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == arg.arg]
@@ -959,6 +1113,29 @@ class CppConverter:
         self.emit(f"for (auto& row : {rows}) ranges::sort(row);", node)
         return True
 
+    def choices(self, source):
+        if not isinstance(source, ast.Call):
+            return None
+        path = self.program.safe_path(source.func) or self.repeated_imports.get(dotted(source.func))
+        product = path == "itertools.product"
+        if product and len(source.args) == 1 and [k.arg for k in source.keywords] in ([], ["repeat"]):
+            width = self.expr(source.keywords[0].value) if source.keywords else Value("1LL", INT)
+        elif path == "itertools.combinations" and len(source.args) == 2 and not source.keywords:
+            width = self.expr(source.args[1])
+        else:
+            return None
+        pool = source.args[0]
+        if isinstance(pool, ast.Tuple):
+            pool = ast.copy_location(ast.List(elts=pool.elts, ctx=ast.Load()), pool)
+        values = self.sequence(source, self.expr(pool), "vector")
+        if width.type != INT:
+            self.fail(source, "整数以外の反復回数")
+        mode = "true" if product else "false"
+        state = self.fresh()
+        kind = f"{self.helper('choices')}<{mode}, {values.type.element()}>"
+        self.emit(f"for ({kind} {state}({values}, {width}); {state}.valid; {state}.advance()) {{", source)
+        return Value(f"{state}.row", values.type)
+
     def loop(self, target, iterable):
         # Keep a separate counter only if Python reassigns the target or uses it after the loop.
         local = target in self.loop_locals and target.id not in self.variables and target.id != "_"
@@ -992,6 +1169,24 @@ class CppConverter:
             if reverse:
                 self.emit(f"    --{index};", iterable)
             item = Value(index, INT)
+        elif (row := self.choices(iterable)) is not None:
+            if (isinstance(target, (ast.List, ast.Tuple))
+                    and not any(isinstance(t, ast.Starred) for t in target.elts)):
+                self.indent += 1
+                self.emit(f'if ({row}.size() != {len(target.elts)}) throw invalid_argument("unpack");', iterable)
+                for i, elt in enumerate(target.elts):
+                    self.bind(elt, Value(f"{row}[{i}]", row.type.element()))
+                return
+            item = row
+            if local:
+                index = "v_" + target.id
+                self.emit(f"    const auto& {index} = {row};", iterable)
+                item = Value(index, row.type)
+        elif (isinstance(iterable, ast.Name) and iterable.id in self.variables
+              and self.variables[iterable.id].type.kind == "py_iter"):
+            cursor = self.variables[iterable.id]
+            self.emit(f"while ({cursor}.more()) {{", iterable)
+            item = Value(f"{cursor}.next()", cursor.type.args[0])
         else:
             enum = called(iterable, "enumerate")
             if enum:
@@ -1049,7 +1244,7 @@ class CppConverter:
             self.nonnegative.add(target.id)
 
     def truth(self, value):
-        if value.type.element() is not None or value.type.kind == "PackedTupleHeap":
+        if value.type.element() is not None:
             return f"!{value}.empty()"
         return str(value)
 
@@ -1299,6 +1494,8 @@ class CppConverter:
 
     def power(self, node, left, right, modulus=None):
         if modulus is not None:
+            if str(right) == "(-1LL)" and not str(modulus).startswith("(-"):
+                return Value(f"{self.helper('inverse')}({left}, {modulus})", INT)
             if str(right).startswith("(-") or str(modulus).startswith("(-"):
                 self.fail(node, "負の指数や法を持つ 3 引数の pow")
             # The largest intermediate is (mod - 1)^2. Select once, outside the loop.
@@ -1449,25 +1646,6 @@ class CppConverter:
             values = self.sequence(node, self.expr(args[0]), "vector")
             typ = Type(name, (values.type.element(),))
             return Value(f"{typ}({values})", typ)
-        if name == "PackedTupleHeap":
-            if node.keywords:
-                if size != 1 or [k.arg for k in node.keywords] != ["bits"]:
-                    self.fail(node, "PackedTupleHeap のキーワード引数")
-                args = [*args, node.keywords[0].value]
-            width = self.constant(args[0]) if args else 2
-            if not width or not 1 <= width <= 64 or len(args) > 2:
-                self.fail(node, "PackedTupleHeap の成分数または初期値")
-            parts = [str(width)]
-            if len(args) == 2:
-                bits = args[1]
-                if isinstance(bits, (ast.Tuple, ast.List)):
-                    if len(bits.elts) != width - 1:
-                        self.fail(bits, "ビット幅の指定")
-                    parts.append("vector<int>{" + ", ".join(f"int({self.expr(n)})" for n in bits.elts) + "}")
-                else:
-                    parts.append(str(self.expr(bits)))
-            self.warnings.append((node.lineno, "PackedTupleHeap の先頭は符号付き64ビット、残りの幅の合計は64以下にしてください"))
-            return Value(f"{name}({', '.join(parts)})", Type(name, (Type("tuple", (INT,) * width),)))
         if name == "ZobristHash" and size == 2:
             values = [self.expr(n) for n in args]
             self.match(node, values[0].type, values[1].type)
@@ -1490,16 +1668,6 @@ class CppConverter:
         if kind in TREES and name in ("min_left", "max_right") and size == 2:
             check = self.callback(args[1], base.type.args[:1])
             return Value(f"static_cast<long long>({base}.{name}({self.expr(args[0])}, {check}))", INT)
-        if kind == "PackedTupleHeap":
-            item = base.type.args[0]
-            if name == "push" and size == 1 and isinstance(args[0], (ast.Tuple, ast.List)):
-                if len(args[0].elts) != len(item.args):
-                    self.fail(node, "PackedTupleHeap の要素数")
-                elements = ", ".join(str(self.expr(n)) for n in args[0].elts)
-                return Value(f"{base}.push({{{elements}}})", VOID)
-            if name in ("pop", "top") and not size:
-                items = ", ".join(f"a[{i}]" for i in range(len(item.args)))
-                return Value(f"([&]() {{ auto a = {base}.{name}(); return make_tuple({items}); }}())", item)
         values = [self.expr(n) for n in args]
         if kind == "UnionFind":
             vector = Type("vector", (INT,))
@@ -1539,6 +1707,53 @@ class CppConverter:
         if typ == INT and (kind == "UnionFind" or kind in SORTED and name != "pop"):
             code = f"static_cast<long long>({code})"
         return Value(code, typ)
+
+    def keyed_sort(self, node, name):
+        # Limit projections to side-effect-free expressions. stable_sort retains
+        # the Python order of equal keys even for a descending sort.
+        options = {k.arg: k.value for k in node.keywords}
+        if set(options) - {"key", "reverse"} or len(options) != len(node.keywords):
+            self.fail(node, "このソートのキーワード引数")
+        if name == "sorted" and len(node.args) == 1 and self.program.builtin(node.func, name):
+            seq = self.sequence(node, self.expr(node.args[0]), "vector")
+            dest = self.fresh()
+            expression = True
+        elif isinstance(node.func, ast.Attribute) and node.func.attr == "sort" and not node.args:
+            seq = self.expr(node.func.value)
+            dest = str(seq)
+            expression = False
+        else:
+            self.fail(node, "この key 付きソート")
+        if seq.type.kind != "vector":
+            self.fail(node, "リスト以外の key 付きソート")
+        reverse = options.get("reverse")
+        if reverse and not (isinstance(reverse, ast.Constant) and isinstance(reverse.value, (bool, int))):
+            self.fail(reverse, "動的な reverse と key の併用")
+        desc = bool(reverse and reverse.value)
+        key = options["key"]
+        if (isinstance(key, ast.Lambda) and len(key.args.args) == 1 and not key.args.defaults
+                and not key.args.posonlyargs and not key.args.kwonlyargs and not key.args.vararg and not key.args.kwarg
+                and not any(isinstance(n, (ast.Call, ast.NamedExpr, ast.Lambda)) for n in ast.walk(key.body))):
+            child = self.child_scope()
+            param = self.fresh()
+            child.variables[key.args.args[0].arg] = Value(param, seq.type.element())
+            body = key.body
+            if isinstance(body, ast.UnaryOp) and isinstance(body.op, ast.USub):
+                body, desc = body.operand, not desc
+            projected = child.expr(body)
+            comparator = "greater" if desc else "less"
+            order = f"ranges::{comparator}{{}}, [&](const auto& {param}) {{ return {projected}; }}"
+        elif (isinstance(key, ast.Call) and self.program.safe_path(key.func) == "functools.cmp_to_key"
+              and len(key.args) == 1 and not key.keywords):
+            compare = self.callback(key.args[0], (seq.type.element(),) * 2)
+            op = ">" if desc else "<"
+            order = f"[&](const auto& a, const auto& b) {{ return {compare}(a, b) {op} 0; }}"
+        else:
+            self.fail(key, "このソートキー")
+        code = f"ranges::stable_sort({dest}, {order})"
+        if expression:
+            return Value(f"([&]() {{ auto {dest} = {seq}; {code}; return {dest}; }}())", seq.type)
+        return Value(code, VOID)
 
     def call(self, node):
         name = dotted(node.func)
@@ -1586,10 +1801,13 @@ class CppConverter:
                     self.match(node, typ, value.type)
                     args.append(value)
             return Value(f"{cpp_name}({', '.join(map(str, args))})", result)
-        name = self.program.safe_path(node.func) or self.aliases.get(name, name)
+        imported = self.program.safe_path(node.func) or self.repeated_imports.get(name)
+        name = imported or self.aliases.get(name, name)
         count = len(node.args)
         reverse = "false"
         if node.keywords:
+            if (name == "sorted" or name.endswith(".sort")) and any(k.arg == "key" for k in node.keywords):
+                return self.keyed_sort(node, name)
             if (name == "sorted" or name.endswith(".sort")) and [k.arg for k in node.keywords] == ["reverse"]:
                 reverse = self.truth(self.expr(node.keywords[0].value))
             else:
@@ -1645,6 +1863,40 @@ class CppConverter:
             return Value(code, typ)
 
         args = [self.expr(a) for a in node.args]
+        if name == "iter" and count == 1 and self.program.builtin(node.func, "iter"):
+            if args[0].type.kind in ("vector", "deque", "string"):
+                return Value(f"{self.helper('iter')}{{{args[0]}}}", Type("py_iter", (args[0].type.element(),)))
+        if (name == "next" and count in (1, 2) and self.program.builtin(node.func, "next")
+                and args[0].type.kind == "py_iter" and isinstance(node.args[0], ast.Name)):
+            cursor = args[0]
+            item = cursor.type.args[0]
+            if count == 2:
+                self.match(node, item, args[1].type)
+                # Python evaluates the default even if the iterator has another element.
+                return Value(f"([&]({item} fallback) -> {item} {{ return {cursor}.more() ? "
+                             f"{cursor}.next() : fallback; }}({args[1]}))", item)
+            return Value(f"{cursor}.next()", item)
+        if imported == "math.comb" and count == 2:
+            self.warnings.append((node.lineno, "math.comb の結果は符号付き64ビットです。範囲を超える場合は計算方法を見直してください"))
+            return Value(f"{self.helper('comb')}({args[0]}, {args[1]})", INT)
+        if imported == "math.hypot" and count in (2, 3):
+            return Value(f"std::hypot({', '.join(map(str, args))})", FLOAT)
+        if imported == "time.time" and not count:
+            return Value("chrono::duration<double>(chrono::system_clock::now().time_since_epoch()).count()", FLOAT)
+        if (imported == "random.randint" and count == 2
+                or imported == "random.randrange" and count in (1, 2)):
+            lo = args[0] if count == 2 else 0
+            hi = args[-1] if name == "random.randint" else f"({args[-1]} - 1LL)"
+            self.warnings.append((node.lineno, "乱数列は Python と異なります"))
+            return Value(f"{self.helper('randint')}({lo}, {hi})", INT)
+        if imported == "array.array" and count in (1, 2) and isinstance(node.args[0], ast.Constant):
+            if node.args[0].value in tuple("bBhHiIlLqQ"):
+                self.warnings.append((node.lineno, "整数の array を vector<long long> に変換します。メモリ使用量に注意してください"))
+                if count == 1:
+                    return Value("vector<long long>{}", Type("vector", (INT,)))
+                items = self.sequence(node, args[1], "vector")
+                self.match(node, INT, items.type.element())
+                return items
         if name == "itertools.accumulate" and count == 1 and args[0].type.element() in (INT, FLOAT):
             values = self.sequence(node, args[0], "vector")
             return Value(f"{self.helper('accumulate')}({values})", values.type)
@@ -1740,6 +1992,12 @@ class CppConverter:
                 method = {"append": "push_back", "appendleft": "push_front", "add": "insert",
                           "discard": "erase", "remove": "erase"}[name]
                 return Value(f"{base}.{method}({args[0]})", VOID)
+            if name == "pop" and len(args) == 1 and base.type.kind in ("vector", "deque"):
+                if str(args[0]) == "(-1LL)":
+                    return Value(f"{self.helper('pop')}({base})", base.type.element())
+                if base.type.kind == "vector":
+                    self.warnings.append((node.lineno, "リストの途中からの pop は後続要素を移動します。先頭から繰り返す場合は deque を検討してください"))
+                return Value(f"{self.helper('pop_at')}({base}, {args[0]})", base.type.element())
             if not args and name in ("pop", "popleft"):
                 return Value(f"{self.helper(name)}({base})", base.type.element())
             if not args and name == "sort":

@@ -1,0 +1,96 @@
+name: Sync competitive programming libraries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-libraries
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      revision: ${{ steps.catalog.outputs.revision }}
+      digest: ${{ steps.catalog.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yu-0811/competitive-programming-library
+          ref: main
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - id: catalog
+        run: |
+          python update_libraries.py --latest upstream
+          if ! git diff --quiet -- libraries.json; then
+            echo "revision=$(git -C upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            sha256sum libraries.json | cut -d' ' -f1 | sed 's/^/digest=/' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install compilers and PyPy
+        if: steps.catalog.outputs.revision != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pypy3
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/exaloop/codon/releases/download/v0.19.3/codon-linux-x86_64.tar.gz -o codon.tar.gz
+          echo 'f27abda792c0c9f9a42d529c2e0a1b2113ec6964eec23d6f62acef9ed42c3de6  codon.tar.gz' | sha256sum -c -
+          mkdir codon
+          tar -xzf codon.tar.gz -C codon --strip-components=1
+          echo "$RUNNER_TEMP/codon/bin" >> "$GITHUB_PATH"
+      - name: Test conversion, compilation and sample outputs
+        if: steps.catalog.outputs.revision != ''
+        run: |
+          codon --version
+          python -m unittest discover -s . -p 'test*.py'
+          python -m benchmarks.check_libraries
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.revision != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: yu-0811/competitive-programming-library
+          ref: main
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Publish only the tested catalog
+        env:
+          REVISION: ${{ needs.verify.outputs.revision }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          test "$(git -C upstream rev-parse HEAD)" = "$REVISION"
+          python update_libraries.py --latest upstream
+          echo "$DIGEST  libraries.json" | sha256sum -c -
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add libraries.json
+          git commit -m "Sync competitive programming libraries at $REVISION"
+          git push origin HEAD:main
+
+  pages:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

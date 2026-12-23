@@ -12,6 +12,7 @@ on:
       - pypy_to_cpp.py
       - web/**
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: pages
@@ -24,6 +25,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Assemble the static site
         run: |
           mkdir -p "$RUNNER_TEMP/pages"

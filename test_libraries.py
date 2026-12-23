@@ -68,8 +68,9 @@ m = SortedMultiset([2, 1, 1])
 print(s[-1], m.index_right(1), 1 in s)
 """
         result = convert_with_locations(source, target="cpp")
-        self.assertEqual(result.source.count("struct SortedMultiset {"), 1)
-        self.assertIn("tree_order_statistics_node_update", result.source)
+        self.assertEqual(result.source.count("struct SortedMultiset "), 1)
+        self.assertEqual(result.source.count("struct SortedSet "), 1)
+        self.assertIn("v_m.index_right", result.source)
         self.assertNotIn('#include "', result.source)
         self.assertIn("v_s.contains", result.source)
 

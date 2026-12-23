@@ -74,10 +74,25 @@ def check(task, original, cases, pypy, compiler, work, target):
             raise ValueError(f"{label} {number}: {language} output {actual[:200]!r}, reference output {expected[:200]!r}")
 
 
+def uses_excluded_heap(source):
+    # Keep other solutions to the same problem, including newly added ones.
+    data = source.read_bytes()
+    if b"TupleHeap" not in data:
+        return False
+    try:
+        tree = ast.parse(data, filename=str(source))
+    except SyntaxError:
+        return False  # Let check() report the original syntax error.
+    return any(isinstance(node, ast.ClassDef) and node.name in {"TupleHeap", "PackedTupleHeap"}
+               for node in ast.walk(tree))
+
+
 def library_checker_tasks(directory):
     inputs = json.loads((ROOT / "library_checker_inputs.json").read_text(encoding="utf-8"))
     tasks = {}
     for source in sorted(directory.resolve().glob("*/*.test.py")):
+        if uses_excluded_heap(source):
+            continue
         with source.open(encoding="utf-8") as stream:
             header = stream.readline().strip()
         problem = header.removeprefix("# verification-helper: PROBLEM https://judge.yosupo.jp/problem/")
@@ -104,6 +119,8 @@ def yuuut_tasks():
     for task in sorted(names):
         problem = task.rsplit("_", 1)[0]
         source = solutions / f"{task}.py"
+        if uses_excluded_heap(source):
+            continue
         if not inputs.get(problem):
             raise ValueError(f"{source}: missing AtCoder samples for {problem}")
         label = {"abc466_c": "interactive replay", "ahc063_a": "smoke test"}.get(problem, "sample")

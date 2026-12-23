@@ -95,6 +95,16 @@ python3 pypy_to_codon.py main.py --target cpp -o main.cpp --test-input sample.in
 - 整数は原則として符号付き 64 ビット、文字列は ASCII を想定しています。型注釈のない引数は原則として整数とし、セグメント木の演算関数などでは呼び出し側の型を使います。未登録のクラス定義や分岐によって変数の型が変わるコードなど、未対応の構文を検出すると元の行番号を表示します。
 - コンテナは値としてコピーされます。複数の変数が同じリストを更新する処理や辞書の挿入順に依存する処理、遅延評価、整数のオーバーフローなどで結果が変わる場合があります。提出前にサンプルで出力を確認してください。
 
+##### 標準ライブラリと組み込み関数の対応範囲
+
+- `for` や内包表記で使う `itertools.combinations(a, r)` と `itertools.product(a, repeat=r)` は1行分の作業領域を更新しながら列挙します。`product` の入力列は1つに限ります。
+- リスト、文字列、`deque` の `it = iter(a)`、`next(it)`、`next(it, default)`、`for x in it` に対応します。反復中に元の変数を別のリストに再代入する処理や、イテレータを別名で共有する処理は対象外です。
+- リストの `sort` と `sorted` は、`key=lambda x: -x[0]` のような単純なキーと一部の `functools.cmp_to_key` に対応します。キー付きでは同順位の順序を保ちます。キーは比較時に評価されるため、副作用のある式には使えません。
+- `math.comb(n, k)` の結果は符号付き64ビットです。`math.hypot` は2・3引数、`pow(x, -1, m)` は正の法で逆元が存在する場合に対応します。
+- `list.pop(i)` は負の添字にも対応します。先頭から繰り返し取り出す場合は、後続要素を移動せずに済む `deque.popleft()` を推奨します。
+- `time.time()`、`random.randint(a, b)`、1・2引数の `random.randrange`、整数型の `array.array` にも対応します。乱数列は Python と異なります。`array` は `vector<long long>` に変換するので、要素幅やメモリ使用量が変わることがあります。
+- `if len(sys.argv) == 2: sys.stdin = open(sys.argv[1])` は、実行時に引数が1個あればそのファイルから読み込む形に変換します。
+
 ##### C++ 出力の高速化と警告
 
 - 整数列は `from_chars` で読みます。`a, b = map(int, input().split())` のように個数が分かる場合は固定長の配列を使い、`sum(map(int, input().split()))` は読みながら合計します。
@@ -105,18 +115,26 @@ python3 pypy_to_codon.py main.py --target cpp -o main.cpp --test-input sample.in
 
 #### ライブラリの自動差し替え
 
-[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/001fe0ec8ec47e443f68dcbb403b00834a7eda9a/algorithm_library) の Python 版と登録済みの旧版を、クラス定義の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
+[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/main/algorithm_library) の Python 版と登録済みの旧版を、クラス定義の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
 
 | 変換先 | 差し替え対象 |
 |---|---|
-| C++ と Codon | `UnionFind`、`segtree`、`lazy_segtree`、`TupleSegtree`、`SortedSet`、`SortedMultiset`、`SparseTable`、`CartesianTree`、`CrossAccumulate`、`PackedTupleHeap` |
+| C++ と Codon | `UnionFind`、`segtree`、`lazy_segtree`、`TupleSegtree`、`SortedSet`、`SortedMultiset`、`SparseTable`、`CartesianTree`、`CrossAccumulate` |
 | C++ のみ | `Comb`、`RollingHash`、`ZobristHash` |
 
-- C++ では `uf.union(x, y)` を `uf.union_(x, y)` に変換します。順序付き集合には順位と添字を扱える GNU PBDS を使います。データの整数型は原則 `long long` です。ライブラリ内の添字やサイズには `int` も使います。
-- 対応する引数やメソッドには制限があります。例えば Codon の `PackedTupleHeap` は `PackedTupleHeap(3, bits=(8, 12))` のように成分数と幅を明示する形式に対応します。先頭の成分は符号付き64ビット、後続成分は非負で、幅の合計は64ビット以内にしてください。
+- C++ では `uf.union(x, y)` を `uf.union_(x, y)` に変換します。順序付き集合には順位と添字を扱えるライブラリ実装を使います。データの整数型は原則 `long long` です。ライブラリ内の添字やサイズには `int` も使います。
+- 対応する引数やメソッドには制限があります。
 - 定義が一致しない同名クラスや、別名への代入などで互換性を確認できないクラスは差し替えません。Codon は従来の変換を試み、C++ は未対応箇所の行番号を表示します。差し替え後も元のソースは冒頭のコメントに残ります。
 
-更新時は `update_libraries.py` の `REVISION` と実装の互換性を確認し、Python 3.12 以降で `python3 update_libraries.py ../competitive-programming-library` を実行します。指定したローカルリポジトリのコミットから `libraries.json` を再生成します。旧版の定義は `benchmarks/yuuut/solutions/` の指定した提出から読み取ります。
+##### ライブラリの同期
+
+ライブラリ側の `main` に `algorithm_library/python/`、`codon/`、`cpp-from-py/` 配下の変更を push すると、`sync-converter.yml` がこのリポジトリの `sync-libraries.yml` を起動します。同期対象は `update_libraries.py` の `PATHS` に登録した実装とその依存ファイルです。
+
+初回は変換側のワークフローを先に `main` に配置します。ライブラリ側の Actions シークレット `PYPY_TO_CODON_TOKEN` には、変換リポジトリの Actions に書き込み権限を持つ fine-grained PAT を指定します。未設定時は既存の `GH_PAT` を使用します。通知に失敗した場合も変換側の Actions から「Sync competitive programming libraries」を手動実行できます。
+
+同期時はライブラリの最新の `main` から `libraries.json` を再生成します。差分があれば単体テストとライブラリを使う提出のコンパイル・出力比較を実行します。テストした内容と一致する場合のみ、変換側の `main` に `libraries.json` を自動コミットして Pages を更新します。ブランチ保護で直接 push が禁止されている場合は反映できません。
+
+手元では Python 3.12 以降で `python3 update_libraries.py --latest ../competitive-programming-library` を実行し、`python3 -m benchmarks.check_libraries` で検証できます。`--latest` はローカルの HEAD を使い、省略時は `libraries.json` の `revision` に固定します。旧版の定義は `benchmarks/yuuut/solutions/` の指定した提出から読み取ります。
 
 #### コンパイル確認・サンプル入力での出力比較
 
@@ -156,6 +174,8 @@ python3 -m benchmarks.run --target cpp --yuuut -j 4
 ```
 
 `--target` を省略すると Codon を使います。`--yuuut` を省略すると `benchmarks/solutions/` の例題をサンプル入力と境界値で検証します。各提出の変換・コンパイルと全入力の出力比較に成功した場合に、その提出を 1 件の成功と数えます。未対応の提出を含む場合も最後まで集計し、失敗が 1 件以上あれば終了コードは `1` になります。
+
+`--yuuut` と `--library-checker` では、`TupleHeap` または `PackedTupleHeap` を定義する提出を検証対象から除外します。同じ問題の別解は引き続き検証します。
 
 `benchmarks/yuuut/solutions/<問題ID>_<提出ID>.py` と、`benchmarks/yuuut/inputs.json` の対応する入力を使います。通常は PyPy と変換後の標準出力をバイト単位で比較します。`class SortedSet[T]` などの型パラメータ構文を含む提出は、ベンチマークを起動した Python で元コードを実行します。この構文の検証には Python 3.14 を使用しました。
 

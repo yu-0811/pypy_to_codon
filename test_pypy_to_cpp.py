@@ -222,6 +222,64 @@ print("\n\"quoted\"\\")
                 source = (ROOT / "benchmarks/solutions" / f"{task}.py").read_text()
                 self.verify(source, [case["input"] for case in cases[task]])
 
+    @unittest.skipUnless(shutil.which("g++"), "requires GNU C++20")
+    def test_lazy_itertools_and_iterators(self):
+        source = """from itertools import combinations as choose, product
+a = list(map(int, input().split()))
+r = int(input())
+for row in choose(a, r):
+    print(*row)
+else:
+    print("end")
+for bits in product((0, 1), repeat=r):
+    print(*bits)
+for x, y in choose(a, 2):
+    if x == y: continue
+    print(x, y)
+    break
+it = iter(a)
+print(next(it, -1))
+for value in it:
+    print(value)
+    break
+for value in it:
+    print(value)
+print(next(it, -2))
+s = iter("ab")
+print(next(s))
+for c in s: print(c)
+"""
+        code, _ = convert_source(source, target="cpp")
+        self.assertIn("py_choices<false", code)
+        self.assertNotIn("vector<vector<long long>>", code)
+        self.verify(source, ["\n0\n", "\n2\n", "3 3 1 2\n2\n", "4 5\n3\n"])
+
+    @unittest.skipUnless(shutil.which("g++"), "requires GNU C++20")
+    def test_math_and_key_sort(self):
+        source = """from math import comb as C, hypot
+from functools import cmp_to_key
+from collections import defaultdict
+from collections import defaultdict
+def cmp(a,b):
+    return b-a
+counts = defaultdict(int)
+counts[3] += 2
+print(counts[3], counts[5])
+print(C(66, 33), C(9, 10), C(4, 0), C(3000000, 3))
+print(pow(-3, -1, 11), pow(3, -1, 10), pow(1, -1, 1))
+print(hypot(3, 4), hypot(2, 3, 6))
+a = [(2, 4), (1, 0), (2, 1), (1, 5)]
+b = sorted(a, key=lambda t: t[0], reverse=True)
+a.sort(key=lambda t: -t[0])
+for x,y in a: print(x,y)
+for x,y in b: print(x,y)
+c = [1, 5, 3]
+c.sort(key=cmp_to_key(cmp))
+print(*c)
+print(c.pop(0), c.pop(-1), c.pop())
+"""
+        self.verify(source, [""])
+
     def verify(self, source, inputs):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "answer.cpp"

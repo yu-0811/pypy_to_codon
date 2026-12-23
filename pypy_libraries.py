@@ -95,7 +95,7 @@ class LibraryPlan:
             calls = [parents[r] for r in refs]
             if any(not isinstance(c, ast.Call) or c.func is not r for c, r in zip(calls, refs)):
                 continue
-            if any(c.keywords for c in calls) and name != "PackedTupleHeap":
+            if any(c.keywords for c in calls):
                 continue
             if name == "TupleSegtree":
                 columns = [n for n in definitions if n.name in COLUMNS]
@@ -168,20 +168,6 @@ class LibraryPlan:
             if all(c.args for c in calls):
                 code = code.replace("a: list[int] = []", "a")
                 code = code.replace("x: int) -> Optional[int]", "x)")
-        if name == "PackedTupleHeap":
-            if len(calls) != 1:
-                return None
-            c = calls[0]
-            if not (len(c.args) == 1 and isinstance(c.args[0], ast.Constant)
-                    and type(c.args[0].value) is int and 1 <= c.args[0].value <= 64
-                    and len(c.keywords) == 1 and c.keywords[0].arg == "bits"
-                    and isinstance(c.keywords[0].value, ast.Tuple)
-                    and len(c.keywords[0].value.elts) + 1 == c.args[0].value):
-                return None
-            width = c.args[0].value
-            bits = c.keywords[0].value
-            code = code.replace("_P2C_HEAP_TUPLE_", "(" + ", ".join(f"x[{i}]" for i in range(width)) + ",)")
-            self.warnings.append((bits.lineno, "PackedTupleHeap の先頭は符号付き64ビット、残りの幅の合計は64以下にしてください"))
         if "bit_length(" in code:
             helper = "_p2c_library_bit_length"
             if bindings[helper]:

@@ -1,15 +1,15 @@
 """Rebuild the offline catalog from a reviewed competitive-programming-library checkout."""
+import argparse
 import ast
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 from pypy_libraries import fingerprint
 
 ROOT = Path(__file__).resolve().parent
-REVISION = "001fe0ec8ec47e443f68dcbb403b00834a7eda9a"
+CATALOG = ROOT / "libraries.json"
 PATHS = {
     "UnionFind": "graph/UnionFind",
     "segtree": "data_structure/Segtree",
@@ -19,7 +19,6 @@ PATHS = {
     "SortedMultiset": "data_structure/SortedMultiset",
     "SparseTable": "data_structure/SparseTable",
     "CartesianTree": "data_structure/CartesianTree",
-    "PackedTupleHeap": "data_structure/PackedTupleHeap",
     "CrossAccumulate": "techniques/CrossAccumulate",
     "Comb": "math/modComb",
     "RollingHash": "string/RollingHash",
@@ -35,19 +34,23 @@ LEGACY = {
     "SortedSet": ["abc440_d_72665794", "abc449_e_74103152"],
     "SortedMultiset": ["abc441_e_72547273"],
     "CartesianTree": ["abc435_f_71542294"],
-    "PackedTupleHeap": ["abc481_f_80390616"],
     "CrossAccumulate": ["arc205_a_79310018"],
     "Comb": ["abc459_e_76083227"],
     "ZobristHash": ["abc485_d_81024141"],
 }
 
 
-def generate(repo):
+def generate(repo, latest=False):
+    if latest:
+        revision = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], encoding="utf-8").strip()
+    else:
+        revision = json.loads(CATALOG.read_text(encoding="utf-8"))["revision"]
+
     def read(path):
-        return subprocess.check_output(["git", "-C", repo, "show", f"{REVISION}:algorithm_library/{path}"],
+        return subprocess.check_output(["git", "-C", repo, "show", f"{revision}:algorithm_library/{path}"],
                                        encoding="utf-8")
 
-    data = {"generated_by": "update_libraries.py", "revision": REVISION, "classes": {}, "cpp": {}, "codon": {}}
+    data = {"generated_by": "update_libraries.py", "revision": revision, "classes": {}, "cpp": {}, "codon": {}}
 
     def cpp(path):
         name = path.stem
@@ -94,23 +97,14 @@ def generate(repo):
         if name == "UnionFind":
             code = code.replace("import defaultdict", "import defaultdict as _p2c_defaultdict").replace(
                 "defaultdict(list)", "_p2c_defaultdict(list)")
-        if name == "PackedTupleHeap":
-            # Adapt the list API to the Python (arity, bits) constructor and tuple return.
-            changes = {
-                "bits: list[int], values: list[list[int]] = []": "arity: int, bits",
-                "self.bits = bits": "self.bits = list(bits)",
-                "self.q = [self._pack(x) for x in values]": "self.q = list[Int[128]]()",
-                "s._pack(x)": "s._pack(list(x))",
-                " -> list[int]:": ":",
-                "return x\n": "return _P2C_HEAP_TUPLE_\n",
-            }
-            for old, new in changes.items():
-                assert old in code
-                code = code.replace(old, new)
         data["codon"][name] = code.strip().splitlines()
     output = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    (ROOT / "libraries.json").write_text(output, encoding="utf-8")
+    CATALOG.write_text(output, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    generate(sys.argv[1] if len(sys.argv) > 1 else ROOT.parent / "competitive-programming-library")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", nargs="?", default=ROOT.parent / "competitive-programming-library")
+    parser.add_argument("--latest", action="store_true", help="use the checkout HEAD instead of the pinned revision")
+    args = parser.parse_args()
+    generate(args.repo, args.latest)

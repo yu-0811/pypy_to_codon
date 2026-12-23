@@ -1,10 +1,12 @@
-# PyPy → Codon
+# PyPy → Codon / C++（β版）
 
-競技プログラミングの PyPy / Python 提出コードを、Codon（0.19.3）向けに自動変換するツールです。
+競技プログラミングの PyPy / Python 提出コードを、Codon（0.19.3）または C++20（β版）に変換するツールです。既定の変換先は Codon です。
 
 生成 AI を使用しないルールベースの変換ツールで、処理はブラウザ内（ローカル版では手元の環境）で完結します。コードは外部サーバーに送信されず、また変換後のコード冒頭には事前公開されているこのリポジトリの URL と変換前のソースコード全文がコメントとして付くため、[AtCoder 生成 AI 対策ルール](https://info.atcoder.jp/entry/llm-rules-ja) に違反せずコンテスト中も使用できます（ルールは改定される場合があるため、最新の規定は公式ページをご確認ください）。
 
 ブラウザ上でそのまま使える Web UI と、手元でコンパイル確認や出力比較まで行えるローカル Web UI / CLI を用意しています。
+
+両方の変換先で `pypy_ir.py` の解析結果を使います。元コードの構文木と行番号を保持し、名前の参照先、入力関数、型の手がかり、メモ化や木 DP のパターンを判定します。Codon は元のソースに必要な編集を加え、C++ は同じ解析結果から直接生成します。ファイルを個別にコピーする場合は `pypy_to_codon.py`、`pypy_ir.py`、`pypy_libraries.py`、`libraries.json` を同じディレクトリに置き、C++ も使う場合は `pypy_to_cpp.py` を加えてください。
 
 ---
 
@@ -19,14 +21,15 @@
 ### 使い方
 
 1. 左側の「PyPy 入力」にコードを貼り付けるか、「ファイルを開く」で `.py` ファイルを選びます。
-2. 「変換する」ボタン（`Ctrl + Enter` / Mac は `⌘ + Enter`）を押します。
-3. 右側の「Codon 出力」から「コピー」または「保存」をして提出します。
+2. 画面上部で「Codon 0.19.3」または「C++20 β版」を選びます。
+3. 「変換する」ボタン（`Ctrl + Enter` / Mac は `⌘ + Enter`）を押します。
+4. 右側の出力欄からコピーまたは保存します。入力が `main.py` の場合、保存名は `main_codon.py` または `main.cpp` です。
 
 ### コンパイルエラーの箇所を元のコードから探す
 
-AtCoder などでコンパイルエラーが出た場合、「Codon 出力」の下にある「出力 ○ 行目」にエラーの行番号を入力するか、出力欄の該当行をクリックしてください。「入力 ○ 行目へ」ボタンを押すと、変換前の対応する行にジャンプできます。
+AtCoder などでコンパイルエラーが出た場合、出力欄の下にある「出力 ○ 行目」にエラーの行番号を入力するか、出力欄の該当行をクリックしてください。「入力 ○ 行目へ」ボタンを押すと、変換前の対応する行にジャンプできます。
 
-> 公開版 Web UI では変換と警告表示のみ行います。Codon でのコンパイル確認やサンプル比較を行いたい場合は、下のローカル版を使ってください。
+> 公開版 Web UI では変換と警告表示のみ行います。コンパイル確認やサンプル比較を行いたい場合は、下のローカル版を使ってください。
 
 ---
 
@@ -35,8 +38,8 @@ AtCoder などでコンパイルエラーが出た場合、「Codon 出力」の
 ### 必要な環境
 
 - 変換のみ: Python 3.10 以降（追加パッケージ不要）
-- コンパイル確認: `codon` コマンド
-- サンプル出力比較: `codon` および `pypy3` コマンド
+- コンパイル確認には、変換先に応じて `codon` または GNU C++20 に対応した `g++` が必要です。
+- サンプル出力比較には、上記に加えて `pypy3` が必要です。
 
 ### 準備
 
@@ -47,7 +50,7 @@ cd pypy_to_codon
 
 ### ローカル Web UI を使う
 
-手元に `codon` が入っている場合、ローカル Web UI を使うと変換と同時に Codon のコンパイル確認まで自動で行えます。
+ローカル Web UI は変換後に `codon` または `g++` でコンパイルを確認します。コンパイラが見つからない場合も、変換結果はコピー・保存できます。
 
 ```sh
 python3 web_ui.py
@@ -76,6 +79,45 @@ python3 pypy_to_codon.py main.py
 python3 pypy_to_codon.py - < main.py > main_codon.py
 ```
 
+#### C++20 に変換する（β版）
+
+```sh
+python3 pypy_to_codon.py main.py --target cpp -o main.cpp
+python3 pypy_to_codon.py main.py --target cpp -o main.cpp --check
+python3 pypy_to_codon.py main.py --target cpp -o main.cpp --test-input sample.in
+```
+
+出力は `#include <bits/stdc++.h>` と `using namespace std;` を使う単独の C++ ファイルです。コンパイル確認には `g++ -std=gnu++20 -O2` を使います。変換先は拡張子に関係なく `--target` で指定します。
+
+- `input()`、`sys.stdin.readline`、`map(int, input().split())` のアンパック、`print(*a)` などの入出力に対応します。
+- ループ、内包表記、リスト、タプル、集合、辞書、`deque`、`heapq` のほか、`defaultdict(int)` / `defaultdict(list)`、`accumulate`、`bisect_left` / `bisect_right`、`exit(print(...))` などに対応します。
+- `@cache` や上限なしの `@lru_cache` を使う再帰、親を除いて子の結果を順にマージする木 DP の一部にも対応します。木 DP の再帰をスタックに置き換えた場合は診断に表示します。
+- 整数は原則として符号付き 64 ビット、文字列は ASCII を想定しています。型注釈のない引数は原則として整数とし、セグメント木の演算関数などでは呼び出し側の型を使います。未登録のクラス定義や分岐によって変数の型が変わるコードなど、未対応の構文を検出すると元の行番号を表示します。
+- コンテナは値としてコピーされます。複数の変数が同じリストを更新する処理や辞書の挿入順に依存する処理、遅延評価、整数のオーバーフローなどで結果が変わる場合があります。提出前にサンプルで出力を確認してください。
+
+##### C++ 出力の高速化と警告
+
+- 整数列は `from_chars` で読みます。`a, b = map(int, input().split())` のように個数が分かる場合は固定長の配列を使い、`sum(map(int, input().split()))` は読みながら合計します。
+- `sum(x*x for x in a)` や `sum(a[l:r])` は一時リストを作らずに集計します。`sum(range(n))` は等差数列の公式を使います。配列の添字は有効な範囲を前提に、境界チェックを省きます。
+- `print(*a)` などの整数列は `to_chars` でまとめて出力します。`ans.append(str(x))` と `print("\n".join(ans))` だけに使うリストでは、整数のまま保持して出力時に文字列に変換します。
+- 3 引数の `pow(a, b, m)` は正の法 `m` が `2**32` 以下なら、符号なし 64 ビットで積と剰余を計算します。法が固定なら `MOD = 10**9 + 7` のように一度だけ代入すると、変換時に計算幅を決められます。入力で法が決まる場合は累乗ループの前に計算幅を選びます。128 ビットの剰余を使う可能性があるときは警告します。
+- 通常の乗算には実行時のオーバーフロー検査を入れません。例えば `(a * b) % m` の積が符号付き 64 ビットを超える場合は、生成された C++ で乗算前に片方の値を `__int128` に変換してください。警告で検出できるのは一部の式だけです。
+
+#### ライブラリの自動差し替え
+
+[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/001fe0ec8ec47e443f68dcbb403b00834a7eda9a/algorithm_library) の Python 版と登録済みの旧版を、クラス定義の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
+
+| 変換先 | 差し替え対象 |
+|---|---|
+| C++ と Codon | `UnionFind`、`segtree`、`lazy_segtree`、`TupleSegtree`、`SortedSet`、`SortedMultiset`、`SparseTable`、`CartesianTree`、`CrossAccumulate`、`PackedTupleHeap` |
+| C++ のみ | `Comb`、`RollingHash`、`ZobristHash` |
+
+- C++ では `uf.union(x, y)` を `uf.union_(x, y)` に変換します。順序付き集合には順位と添字を扱える GNU PBDS を使います。データの整数型は原則 `long long` です。ライブラリ内の添字やサイズには `int` も使います。
+- 対応する引数やメソッドには制限があります。例えば Codon の `PackedTupleHeap` は `PackedTupleHeap(3, bits=(8, 12))` のように成分数と幅を明示する形式に対応します。先頭の成分は符号付き64ビット、後続成分は非負で、幅の合計は64ビット以内にしてください。
+- 定義が一致しない同名クラスや、別名への代入などで互換性を確認できないクラスは差し替えません。Codon は従来の変換を試み、C++ は未対応箇所の行番号を表示します。差し替え後も元のソースは冒頭のコメントに残ります。
+
+更新時は `update_libraries.py` の `REVISION` と実装の互換性を確認し、Python 3.12 以降で `python3 update_libraries.py ../competitive-programming-library` を実行します。指定したローカルリポジトリのコミットから `libraries.json` を再生成します。旧版の定義は `benchmarks/yuuut/solutions/` の指定した提出から読み取ります。
+
 #### コンパイル確認・サンプル入力での出力比較
 
 ```sh
@@ -94,9 +136,11 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 | オプション | 説明 |
 | --- | --- |
 | `-o`, `--output FILE` | 変換結果の出力先ファイル（省略時は標準出力） |
-| `--check` | 変換後のコードを Codon でリリースビルドして確認する |
-| `--test-input FILE` | 指定した入力ファイルで PyPy と Codon の標準出力を比較する（複数指定可） |
+| `--target {codon,cpp}` | 変換先を選択する（既定は `codon`） |
+| `--check` | 変換後のコードをコンパイルして確認する |
+| `--test-input FILE` | 指定した入力ファイルで PyPy と変換後の標準出力を比較する（複数指定可） |
 | `--codon PATH` | 使用する `codon` コマンドのパス（既定: `codon`） |
+| `--cxx PATH` | C++ コンパイラのパス（既定は `g++`） |
 | `--pypy PATH` | 使用する `pypy3` コマンドのパス（既定: `pypy3`） |
 | `--timeout SEC` | コンパイル・実行ごとのタイムアウト秒数（既定: `30`） |
 
@@ -107,7 +151,11 @@ python3 pypy_to_codon.py main.py -o main_codon.py \
 ```sh
 python3 -m benchmarks.run --yuuut -j 4
 python3 -m benchmarks.run --yuuut abc437_f_71854452
+python3 -m benchmarks.run --target cpp -j 4
+python3 -m benchmarks.run --target cpp --yuuut -j 4
 ```
+
+`--target` を省略すると Codon を使います。`--yuuut` を省略すると `benchmarks/solutions/` の例題をサンプル入力と境界値で検証します。各提出の変換・コンパイルと全入力の出力比較に成功した場合に、その提出を 1 件の成功と数えます。未対応の提出を含む場合も最後まで集計し、失敗が 1 件以上あれば終了コードは `1` になります。
 
 `benchmarks/yuuut/solutions/<問題ID>_<提出ID>.py` と、`benchmarks/yuuut/inputs.json` の対応する入力を使います。通常は PyPy と変換後の標準出力をバイト単位で比較します。`class SortedSet[T]` などの型パラメータ構文を含む提出は、ベンチマークを起動した Python で元コードを実行します。この構文の検証には Python 3.14 を使用しました。
 
@@ -115,7 +163,7 @@ ABC422 E は乱数によって複数の正答があり、直線の係数が異�
 
 ---
 
-## 主に自動変換される内容
+## Codon 向けに自動変換される内容
 
 - 標準入力: `sys.stdin.readline` / `sys.stdin.read` / `sys.stdin.buffer` の変換と、整数列読み込みの高速化
 - 実行環境向けの設定: `sys.setrecursionlimit`、`sys.set_int_max_str_digits`、`pypyjit.set_param`、`from __future__ import annotations`、`warnings.warn` の無効化・除去
@@ -138,7 +186,7 @@ ABC422 E は乱数によって複数の正答があり、直線の係数が異�
 
 ---
 
-## 手動で調整が必要になりやすい箇所
+## Codon 向けの変換で手動調整が必要になりやすい箇所
 
 変換後のコードでコンパイルエラーや WA が出る場合は、以下を確認してください。
 

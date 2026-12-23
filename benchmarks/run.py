@@ -12,7 +12,7 @@ import tokenize
 from tempfile import TemporaryDirectory
 
 from benchmarks.boundaries import BOUNDARIES
-from pypy_to_codon import build_codon, convert_with_locations, decode_source
+from pypy_to_codon import build, codon_build_command, convert_with_locations, cpp_build_command, decode_source
 
 
 ROOT = Path(__file__).resolve().parent
@@ -40,13 +40,15 @@ def valid_majority_line(data, output):
     return 2 * sum(a * x + b * y + c == 0 for x, y in zip(coords[::2], coords[1::2])) > n
 
 
-def check(task, original, cases, pypy, codon, work):
+def check(task, original, cases, pypy, compiler, work, target):
+    cpp = target == "cpp"
+    language = "C++" if cpp else "Codon"
     with TemporaryDirectory(dir=work, prefix=f"{task}-") as directory:
         temporary = Path(directory)
-        converted = temporary / f"{task}.py"
+        converted = temporary / (task + (".cpp" if cpp else ".py"))
         executable = temporary / "submission"
         source = decode_source(original.read_bytes(), keep_cookie=True)
-        conversion = convert_with_locations(source, str(original))
+        conversion = convert_with_locations(source, str(original), target=target)
         converted.write_bytes(conversion.source.encode("utf-8"))
         # The Codon submission using class SortedSet[T] requires Python
         # 3.12+ syntax, which the PyPy 3.11 reference cannot parse.
@@ -60,7 +62,8 @@ def check(task, original, cases, pypy, codon, work):
             if expected is not None and actual.split() != expected.split():
                 raise ValueError(f"{label} {number}: reference output {actual[:200]!r}, expected {expected[:200]!r}")
             expected_outputs.append(actual)
-        build_codon(codon, converted, executable, ROOT, 30, conversion, original)
+        command = (cpp_build_command if cpp else codon_build_command)(compiler, converted, executable)
+        build(command, language, converted, ROOT, 30, conversion, original)
         for number, ((label, data, _), expected) in enumerate(zip(cases, expected_outputs), 1):
             actual = run([str(executable)], data)
             if task.startswith("abc422_e_") and expected.split() != [b"No"]:
@@ -68,7 +71,7 @@ def check(task, original, cases, pypy, codon, work):
                     continue
             elif actual == expected:
                 continue
-            raise ValueError(f"{label} {number}: Codon output {actual[:200]!r}, reference output {expected[:200]!r}")
+            raise ValueError(f"{label} {number}: {language} output {actual[:200]!r}, reference output {expected[:200]!r}")
 
 
 def library_checker_tasks(directory):
@@ -113,7 +116,9 @@ def main():
     parser.add_argument("tasks", nargs="*", help="task IDs to check, default is all tasks")
     parser.add_argument("-j", "--jobs", type=int, default=2, help="number of concurrent builds")
     parser.add_argument("--pypy", default="pypy3", help="PyPy executable")
+    parser.add_argument("--target", choices=("codon", "cpp"), default="codon", help="translation target")
     parser.add_argument("--codon", default="codon", help="Codon executable")
+    parser.add_argument("--cxx", default="g++", help="GNU C++20 compiler")
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--library-checker", type=Path, metavar="DIR",
                        help="check submissions in library-checker-submitcode using official example inputs")
@@ -138,7 +143,9 @@ def main():
     if not tasks:
         parser.error("no tasks to check")
     pypy = str(Path(args.pypy).resolve()) if "/" in args.pypy else args.pypy
-    codon = str(Path(args.codon).resolve()) if "/" in args.codon else args.codon
+    compiler = args.cxx if args.target == "cpp" else args.codon
+    if "/" in compiler:
+        compiler = str(Path(compiler).resolve())
     passed_tasks = passed_cases = 0
     with TemporaryDirectory(prefix="pypy-codon-benchmark-") as work, ThreadPoolExecutor(args.jobs) as pool:
         futures = {}
@@ -147,7 +154,8 @@ def main():
             if not args.library_checker and not args.yuuut:
                 boundary_input, boundary_output = BOUNDARIES[task]()
                 cases.append(("boundary", boundary_input.encode(), boundary_output.encode()))
-            futures[pool.submit(check, task, original, cases, pypy, codon, work)] = (task, len(cases))
+            future = pool.submit(check, task, original, cases, pypy, compiler, work, args.target)
+            futures[future] = (task, len(cases))
         for future in as_completed(futures):
             task, count = futures[future]
             try:

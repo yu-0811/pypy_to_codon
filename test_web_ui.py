@@ -66,6 +66,39 @@ class EditorHTTPTest(unittest.TestCase):
         self.assertEqual(status, 422)
         self.assertEqual(json.loads(body)["line"], 2)
 
+    def test_cpp_conversion_and_diagnostics(self):
+        path = "/api/convert?target=cpp"
+        source = 'from math import isqrt\nprint(isqrt(int(input())))\n'
+        status, _, body = self.request("POST", path, source.encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["source"], convert_source(source, target="cpp")[0])
+        status, _, body = self.request("POST", path, b"n = 1\nclass X: pass\n")
+        self.assertEqual(status, 422)
+        self.assertEqual(json.loads(body)["line"], 2)
+
+    def test_cpp_compiler_selection_and_origin(self):
+        path = "/api/convert?target=cpp&check=1"
+        with patch("web_ui.subprocess.run", side_effect=FileNotFoundError) as run:
+            status, _, _ = self.request("POST", path, b"print(1)", origin="https://example.com")
+            self.assertEqual(status, 403)
+            run.assert_not_called()
+            status, _, body = self.request("POST", path, b"print(1)")
+            self.assertEqual(status, 200)
+            command = run.call_args.args[0]
+            self.assertEqual(command[0], "g++")
+            self.assertIn("-std=gnu++20", command)
+            self.assertTrue(command[-1].endswith(".cpp"))
+            result = json.loads(body)
+            self.assertEqual(result["build"]["status"], "unavailable")
+            self.assertIn("g++", result["build"]["diagnostics"][0]["message"])
+            self.assertIn("int main()", result["source"])
+
+    def test_unknown_target_is_rejected(self):
+        with patch("web_ui.subprocess.run") as run:
+            status, _, _ = self.request("POST", "/api/convert?check=1&target=other", b"print(0)")
+            self.assertNotEqual(status, 200)
+            run.assert_not_called()
+
     @unittest.skipUnless(shutil.which("codon"), "requires Codon")
     def test_compiles_converted_source_without_running_it(self):
         source = b"from collections import defaultdict\nprev = defaultdict(list)\nprint(input())\n"

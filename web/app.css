@@ -80,8 +80,7 @@ h1 {
 }
 
 .target {
-  gap: 8px;
-  padding: 7px 11px;
+  padding: 3px;
   border: 1px solid #344353;
   border-radius: 999px;
   color: var(--muted);
@@ -89,14 +88,32 @@ h1 {
   white-space: nowrap;
 }
 
-.target-dot, .language-dot {
+.target input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.target label {
+  padding: 7px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.target input:checked + label { background: #1c3b32; color: var(--accent); }
+.target input:focus-visible + label { outline: 2px solid var(--accent); }
+.target label:hover { color: var(--text); }
+.target label span, #beta-note { color: var(--warning); }
+
+.language-dot {
   width: 7px;
   height: 7px;
   flex: 0 0 7px;
   border-radius: 50%;
 }
 
-.target-dot, .codon-dot { background: var(--accent); }
+.codon-dot { background: var(--accent); }
 .pypy-dot { background: #87aaff; }
 
 .workspace { padding-block: 22px 45px; }
@@ -376,10 +393,11 @@ textarea::selection { background: #325774; }
 }
 
 @media (max-width: 460px) {
-  .header-content { min-height: 65px; }
+  .header-content { min-height: 65px; flex-wrap: wrap; padding-block: 10px; }
   .identity { gap: 7px; }
   .terminal-mark { width: 30px; height: 30px; flex-basis: 30px; font-size: 13px; }
-  .target { font-size: 10px; padding: 5px 7px; }
+  .target { font-size: 11px; }
+  .target label { padding: 6px 7px; }
   .toolbar { flex-wrap: wrap; }
   .toolbar-actions { flex-wrap: wrap; gap: 4px; }
   .toolbar .button { padding-inline: 8px; }

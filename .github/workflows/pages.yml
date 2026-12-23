@@ -5,7 +5,11 @@ on:
     branches: [main]
     paths:
       - .github/workflows/pages.yml
+      - pypy_ir.py
+      - pypy_libraries.py
+      - libraries.json
       - pypy_to_codon.py
+      - pypy_to_cpp.py
       - web/**
   workflow_dispatch:
 
@@ -23,7 +27,7 @@ jobs:
       - name: Assemble the static site
         run: |
           mkdir -p "$RUNNER_TEMP/pages"
-          cp web/app.css web/app.js web/pages-worker.js pypy_to_codon.py "$RUNNER_TEMP/pages/"
+          cp web/app.css web/app.js web/pages-worker.js pypy_ir.py pypy_libraries.py libraries.json pypy_to_codon.py pypy_to_cpp.py "$RUNNER_TEMP/pages/"
           sed 's/<html lang="ja">/<html lang="ja" data-mode="pages">/' web/index.html > "$RUNNER_TEMP/pages/index.html"
       - uses: actions/upload-pages-artifact@v4
         with:

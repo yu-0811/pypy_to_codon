@@ -22,6 +22,8 @@ const diagnosticsList = byId("diagnostics-list");
 const outputLine = byId("output-line");
 const jumpSource = byId("jump-source");
 
+let target = "codon";
+let language = "Codon";
 let revision = 0;
 let lineMap = [];
 let sourceName = "main.py";
@@ -161,7 +163,7 @@ function sourceChanged() {
   showOutput("");
   showDiagnostics("idle", browserOnly
     ? "変換をブラウザ内で行い、変換時の警告を表示します。"
-    : "変換時の警告と Codon のコンパイル結果を表示します。");
+    : `変換時の警告と ${language} のコンパイル結果を表示します。`);
   setBusy("idle");
 }
 
@@ -227,7 +229,7 @@ async function requestInBrowser(action, data) {
   return new Promise((resolve, reject) => {
     pendingRequests.set(id, { resolve, reject });
     try {
-      current.postMessage({ id, action, payload }, transfer);
+      current.postMessage({ id, action, payload, target }, transfer);
     } catch (error) {
       pendingRequests.delete(id);
       reject(error);
@@ -241,11 +243,11 @@ async function convert() {
   const current = ++revision;
   setBusy("converting");
   showOutput("");
-  showDiagnostics("busy", browserOnly ? "ブラウザ内で変換しています…" : "変換したコードを Codon でコンパイルしています…");
+  showDiagnostics("busy", browserOnly ? "ブラウザ内で変換しています…" : `変換したコードを ${language} でコンパイルしています…`);
   try {
     const result = browserOnly
       ? await requestInBrowser("convert", source.value)
-      : await request("/api/convert?check=1", source.value);
+      : await request(`/api/convert?check=1&target=${target}`, source.value);
     if (current !== revision) return;
     showOutput(result.source, result.line_map);
     if (browserOnly) {
@@ -259,9 +261,9 @@ async function convert() {
       })),
     ];
     const buildStates = {
-      passed: [items.length ? "warning" : "success", "Codon のコンパイルに成功しました。"],
-      failed: ["error", "Codon のコンパイルに失敗しました。"],
-      unavailable: ["unavailable", "変換しました。Codon のコンパイルは未確認です。"],
+      passed: [items.length ? "warning" : "success", `${language} のコンパイルに成功しました。`],
+      failed: ["error", `${language} のコンパイルに失敗しました。`],
+      unavailable: ["unavailable", `変換しました。${language} のコンパイルは未確認です。`],
     };
     showDiagnostics(...buildStates[result.build.status], items);
   } catch (error) {
@@ -271,6 +273,19 @@ async function convert() {
   }
 }
 
+function selectTarget() {
+  target = document.querySelector('input[name="target"]:checked').value;
+  language = target === "cpp" ? "C++20" : "Codon";
+  document.title = `PyPy → ${language}`;
+  byId("title-language").textContent = language;
+  byId("output-language").textContent = `${language} 出力`;
+  byId("beta-note").hidden = target !== "cpp";
+  sourceChanged();
+}
+
+for (const button of document.querySelectorAll('input[name="target"]')) {
+  button.addEventListener("change", selectTarget);
+}
 source.addEventListener("input", sourceChanged);
 convertButton.addEventListener("click", convert);
 document.addEventListener("keydown", (event) => {
@@ -324,14 +339,17 @@ copyButton.addEventListener("click", async () => {
 });
 
 saveButton.addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([output.value], { type: "text/x-python;charset=utf-8" }));
+  const type = target === "cpp" ? "text/x-c++src" : "text/x-python";
+  const url = URL.createObjectURL(new Blob([output.value], { type: `${type};charset=utf-8` }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${sourceName.replace(/\.(py|txt)$/i, "")}_codon.py`;
+  const base = sourceName.replace(/\.(py|txt)$/i, "");
+  link.download = target === "cpp" ? `${base}.cpp` : `${base}_codon.py`;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
+selectTarget();
 loadSource(SAMPLE, "main.py");

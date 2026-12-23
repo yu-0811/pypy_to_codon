@@ -13,9 +13,14 @@
     <div class="shell header-content">
       <div class="identity">
         <span class="terminal-mark" aria-hidden="true">&gt;_</span>
-        <h1>PyPy <span class="title-arrow">→</span> Codon</h1>
+        <h1>PyPy <span class="title-arrow">→</span> <span id="title-language">Codon</span></h1>
       </div>
-      <span class="target"><span class="target-dot" aria-hidden="true"></span>Codon 0.19.3</span>
+      <div class="target" role="group" aria-label="変換先">
+        <input type="radio" id="codon" name="target" value="codon" checked>
+        <label for="codon">Codon 0.19.3</label>
+        <input type="radio" id="cpp" name="target" value="cpp">
+        <label for="cpp">C++20 <span>β版</span></label>
+      </div>
     </div>
   </header>
 
@@ -23,6 +28,7 @@
     <div class="workspace-note">
       <p>生成 AI を使用しないルールベース変換で、処理はブラウザ内で完結するためコードは外部サーバーに送信されません。<a href="https://info.atcoder.jp/entry/llm-rules-ja" target="_blank" rel="noopener noreferrer">AtCoder 生成 AI 対策ルール</a> にも違反せず、コンテスト中も使用できます。</p>
       <p>変換後のコードの冒頭には、このツールのリポジトリ URL と変換前のソースコードがコメントとして付きます。</p>
+      <p id="beta-note" hidden>C++20 はβ版です。整数は符号付き 64 ビット、文字列は ASCII を想定しています。提出前にサンプルで出力を確認してください。</p>
     </div>
 
     <div class="toolbar">
@@ -52,7 +58,7 @@
 
       <section class="card editor output-editor" aria-labelledby="output-heading">
         <header class="editor-header">
-          <h2 id="output-heading"><span class="language-dot codon-dot" aria-hidden="true"></span>Codon 出力</h2>
+          <h2 id="output-heading"><span class="language-dot codon-dot" aria-hidden="true"></span><span id="output-language">Codon 出力</span></h2>
           <div class="editor-actions">
             <button id="copy" class="button compact" type="button" disabled>コピー</button>
             <button id="save" class="button compact" type="button" disabled>保存</button>

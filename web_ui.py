@@ -12,8 +12,9 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 import tokenize
+from urllib.parse import parse_qs
 
-from pypy_to_codon import codon_build_command, convert_with_locations, decode_source
+from pypy_to_codon import codon_build_command, convert_with_locations, cpp_build_command, decode_source
 
 
 WEB_DIR = Path(__file__).resolve().with_name("web")
@@ -26,28 +27,31 @@ MAX_SOURCE_BYTES = 1024 * 1024
 BUILD_TIMEOUT = 30
 
 
-def build_source(conversion):
+def build_source(conversion, target):
+    cpp = target == "cpp"
+    compiler = "g++" if cpp else "codon"
+    build_command = cpp_build_command if cpp else codon_build_command
     try:
         with TemporaryDirectory(prefix="pypy-to-codon-web-") as directory:
             workspace = Path(directory)
-            generated = workspace / "converted.py"
+            generated = workspace / ("converted.cpp" if cpp else "converted.py")
             generated.write_bytes(conversion.source.encode("utf-8"))
             executable = workspace / ("submission.exe" if os.name == "nt" else "submission")
             result = subprocess.run(
-                codon_build_command("codon", generated, executable),
+                build_command(compiler, generated, executable),
                 cwd=workspace, input=b"", capture_output=True, timeout=BUILD_TIMEOUT,
             )
     except FileNotFoundError:
-        return {"status": "unavailable", "diagnostics": [{"message": "codon が PATH に見つかりません。"}]}
+        return {"status": "unavailable", "diagnostics": [{"message": f"{compiler} が PATH に見つかりません。"}]}
     except subprocess.TimeoutExpired:
         return {"status": "unavailable", "diagnostics": [{"message": f"コンパイルが {BUILD_TIMEOUT} 秒を超えました。"}]}
     except OSError as error:
-        return {"status": "unavailable", "diagnostics": [{"message": f"Codon を起動できませんでした。{error}"}]}
+        return {"status": "unavailable", "diagnostics": [{"message": f"{compiler} を起動できませんでした。{error}"}]}
 
     log = (result.stderr + result.stdout).decode("utf-8", errors="replace")
     diagnostics = [item for _, item in conversion.build_diagnostics(log, generated.name)]
     if result.returncode and not diagnostics:
-        diagnostics.append({"message": f"Codon が終了コード {result.returncode} を返しました。"})
+        diagnostics.append({"message": f"{compiler} が終了コード {result.returncode} を返しました。"})
     return {"status": "failed" if result.returncode else "passed", "diagnostics": diagnostics}
 
 
@@ -74,10 +78,18 @@ class EditorHandler(BaseHTTPRequestHandler):
         self.send_bytes(HTTPStatus.OK, (WEB_DIR / filename).read_bytes(), f"{content_type}; charset=utf-8")
 
     def do_POST(self):
-        check = self.path == "/api/convert?check=1"
-        if not check and self.path not in {"/api/convert", "/api/open"}:
+        path, _, params = self.path.partition("?")
+        if path != "/api/convert" and self.path != "/api/open":
             self.send_error(HTTPStatus.NOT_FOUND)
             return
+        query = parse_qs(params, keep_blank_values=True)
+        targets = query.get("target", ["codon"])
+        if (query.keys() - {"target", "check"} or query.get("check", []) not in ([], ["1"])
+                or targets not in (["codon"], ["cpp"])):
+            self.send_json(HTTPStatus.BAD_REQUEST, {"message": "変換オプションが不正です。"})
+            return
+        target = targets[0]
+        check = "check" in query
         if check:
             host = self.headers.get("Host", "")
             origin = self.headers.get("Origin")
@@ -106,14 +118,14 @@ class EditorHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, {"source": source})
                 return
             source = data.decode("utf-8-sig")
-            conversion = convert_with_locations(source)
+            conversion = convert_with_locations(source, target=target)
             payload = {
                 "source": conversion.source,
                 "line_map": conversion.line_map,
                 "diagnostics": [asdict(item) for item in conversion.diagnostics],
             }
             if check:
-                payload["build"] = build_source(conversion)
+                payload["build"] = build_source(conversion, target)
             self.send_json(HTTPStatus.OK, payload)
         except SyntaxError as error:
             self.send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {
@@ -130,7 +142,7 @@ class EditorHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="PyPy → Codon のローカルエディターを開きます")
+    parser = argparse.ArgumentParser(description="PyPy → Codon / C++ のローカルエディターを開きます")
     parser.add_argument("--port", type=int, default=8000, help="ポート番号。既定値は 8000")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:

@@ -6,15 +6,55 @@ from copy import copy
 from dataclasses import dataclass
 from itertools import count
 import operator
+import re
 
-from pypy_libraries import COLUMNS, SORTED, TREES, cpp_source
+from pypy_libraries import COLUMNS, LAZY_TREES, SORTED, TREES, catalog, cpp_source
 from pypy_ir import (
-    READERS, assignment_name, binding_counts, called, function_body_nodes, single_return_expression,
+    INT_MAX, READERS, residue_bound, row_widths, simple_arithmetic,
+    assignment_name, binding_counts, called, function_body_nodes, single_return_expression,
 )
 
 
 # Only include the functions needed by this submission.
 HELPERS = {
+    "tuple_at": '''
+template<class... T>
+auto py_tuple_at(const tuple<T...>& values, long long i) {
+    if (i < 0) i += static_cast<long long>(sizeof...(T));
+    return apply([i](const auto&... items) { return array{items...}.at(i); }, values);
+}
+''',
+    "fixed_tuple": '''
+template<size_t N, class T>
+auto py_fixed_tuple(const vector<T>& values) {
+    if (values.size() != N) throw invalid_argument("tuple length");
+    return [&]<size_t... I>(index_sequence<I...>) {
+        return make_tuple(values[I]...);
+    }(make_index_sequence<N>{});
+}
+''',
+    "library_cast": '''
+template<class To, class From>
+To py_library_cast(const From& value) {
+    if constexpr (is_same_v<To, string> && is_same_v<From, char>) {
+        return string(1, value);
+    } else if constexpr (is_same_v<To, From> || is_arithmetic_v<To>) {
+        return value;
+    } else if constexpr (requires { typename To::value_type; }) {
+        To result;
+        result.reserve(value.size());
+        for (const auto& x : value)
+            result.push_back(py_library_cast<typename To::value_type>(x));
+        return result;
+    } else if constexpr (requires { value.at(0); }) {
+        return To(value.at(0), value.at(1));
+    } else {
+        return [&]<size_t... I>(index_sequence<I...>) {
+            return To{py_library_cast<tuple_element_t<I, To>>(get<I>(value))...};
+        }(make_index_sequence<tuple_size_v<To>>{});
+    }
+}
+''',
     "choices": '''
 // Keep one row and advance its suffix in itertools order, last index first.
 template<bool Product, class T>
@@ -252,7 +292,7 @@ long long py_floor_div(long long a, long long b) {
 }
 ''',
     "mod": '''
-long long py_mod(long long a, long long b) {
+template<class T> long long py_mod(T a, long long b) {
     long long r = a % b;
     return r && (r < 0) != (b < 0) ? r + b : r;
 }
@@ -442,6 +482,23 @@ VOID = Type("void")
 NUMBERS = (INT, FLOAT, BOOL)
 
 
+def split_cpp_types(text):
+    # Separate parameters without splitting nested templates such as vector<pair<int, int>>.
+    parts = []
+    start = depth = 0
+    for i, char in enumerate(text):
+        if char == "<" and "=" not in text[start:i]:
+            depth += 1
+        elif char == ">" and depth:
+            depth -= 1
+        elif char == "," and not depth:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    if text:
+        parts.append(text[start:].strip())
+    return parts
+
+
 @dataclass
 class Value:
     code: str
@@ -574,8 +631,8 @@ class CppConverter:
             suffix = " //" if line.rstrip().endswith("\\") else ""
             preamble += f"// {line}{suffix}\n" if line else "//\n"
         preamble += "\n#include <bits/stdc++.h>\nusing namespace std;\n\n"
-        if program.libraries.classes:
-            preamble += cpp_source(program.libraries.classes)
+        if program.libraries.classes or program.libraries.functions:
+            preamble += cpp_source(program.libraries.classes, program.libraries.functions)
         for helper in self.helpers.values():
             preamble += helper + "\n\n"
         params = "int argc, char** argv" if self.redirect else ""
@@ -899,6 +956,11 @@ class CppConverter:
                 return
             if called(call, "print"):
                 self.print_call(call)
+            elif (isinstance(call, ast.Call) and self.program.safe_path(call.func) == "sys.stdout.write"
+                  and len(call.args) == 1 and not call.keywords):
+                item = self.expr(call.args[0])
+                self.match(call, STRING, item.type)
+                self.emit(f"cout << ({item});", node)
             elif (isinstance(call, ast.Call) and len(call.args) == 1 and not call.keywords
                   and (self.program.builtin(call.func, "exit") or self.program.builtin(call.func, "quit")
                        or self.program.safe_path(call.func) == "sys.exit")
@@ -1350,6 +1412,12 @@ class CppConverter:
                     self.warnings.append((node.lineno, "積が符号付き 64 ビットを超えます。"
                                           "乗算前に必要な項を __int128 に変換してください"))
             if (isinstance(node.op, ast.Mod) and isinstance(node.left, ast.BinOp)
+                    and (bound := self.constant(node.right)) and simple_arithmetic(node.left)
+                    and residue_bound(node.left, bound) > INT_MAX):
+                wide = self.wide_integer(node.left)
+                if wide is not None:
+                    return Value(f"{self.helper('mod')}({wide}, {self.expr(node.right)})", INT)
+            if (isinstance(node.op, ast.Mod) and isinstance(node.left, ast.BinOp)
                     and isinstance(node.left.op, (ast.Mult, ast.Pow))):
                 modulus = self.constant(node.right)
                 if modulus is None or modulus > 3037000500:
@@ -1448,8 +1516,13 @@ class CppConverter:
         if not base.type.kind and self.infer:
             return Value(str(base), Type(""))
         if base.type.kind == "tuple":
-            if not isinstance(part, ast.Constant) or type(part.value) != int or part.value >= len(base.type.args):
+            if not isinstance(part, ast.Constant) or type(part.value) != int:
+                items = base.type.args
+                if index.type == INT and items and all(t == items[0] for t in items) and isinstance(node.ctx, ast.Load):
+                    return Value(f"{self.helper('tuple_at')}({base}, {index})", items[0])
                 self.fail(node, "タプルの動的な添字")
+            if part.value >= len(base.type.args):
+                self.fail(node, "タプルの範囲外の添字")
             return Value(f"get<{part.value}>({base})", base.type.args[part.value])
         if base.type.kind == "map":
             self.match(node, base.type.args[0], index.type)
@@ -1465,6 +1538,17 @@ class CppConverter:
         if base.type == STRING:
             return Value(f"string(1, {code})", STRING, code)
         return Value(code, base.type.element())
+
+    def wide_integer(self, node):
+        # Only called on simple +, - and * expressions without function calls.
+        if isinstance(node, ast.BinOp):
+            a, b = self.wide_integer(node.left), self.wide_integer(node.right)
+            if a is not None and b is not None:
+                return f"({a} {OPS[type(node.op)]} {b})"
+        else:
+            value = self.expr(node)
+            if value.type == INT:
+                return f"__int128_t({value})"
 
     def binary(self, node, left, right):
         op = node.op
@@ -1616,14 +1700,75 @@ class CppConverter:
                 return ident
         self.fail(node, "ライブラリに渡す演算関数")
 
+    def library_call(self, node, owner, method=None, base=None):
+        # The offline catalog describes simple C++ signatures. Reject unknown
+        # return types rather than making subsequent expressions assume int.
+        function = owner in self.program.libraries.functions
+        entry = catalog()["functions" if function else "classes"][owner]
+        key = owner if function else method or "__init__"
+        if key == "union":
+            key = "union_"
+        signature = entry["api"].get(key)
+        if not signature and key == "__init__" and not node.args:
+            return Value(f"{owner}()", Type(owner))
+        if not signature:
+            self.fail(node, f"{owner}.{key}()")
+        result, parameters = signature
+        params = split_cpp_types(parameters)
+        if len(node.args) > len(params) or any("=" not in p for p in params[len(node.args):]):
+            self.fail(node, f"{owner}.{key}() の引数")
+        args = [self.expr(arg) for arg in node.args]
+        converted = []
+        for value, param in zip(args, params):
+            # Python pairs are emitted as tuples and Python ints as long long.
+            expected = re.sub(r"\s+", "", param.removeprefix("const ").split("&")[0])
+            if expected in {"vector<pair<int,int>>", "vector<vector<int>>", "vector<int>"}:
+                converted.append(f"{self.helper('library_cast')}<{expected}>({value})")
+            else:
+                converted.append(str(value))
+        callee = f"{base}.{key}" if base else entry.get("cpp_name", owner)
+        code = f"{callee}({', '.join(converted)})"
+        if not function and not method:
+            item = args[0].type.element() if args else None
+            return Value(code, Type(owner, (item,) if item else ()))
+        item = base.type.args[0] if base and base.type.args else None
+        if function and args:
+            item = args[0].type.element()
+        if owner == "run_length_compression":
+            result = "vector<pair<T,int>>"
+        if result == "Matrix":
+            result = "vector<vector<ll>>"
+        scalar = {"int": INT, "ll": INT, "bool": BOOL, "void": VOID, "double": FLOAT, "string": STRING, "T": item}
+
+        def return_type(text):
+            if text in scalar and scalar[text]:
+                return scalar[text]
+            kind, bracket, inner = text.partition("<")
+            if not bracket or kind not in ("vector", "pair", "tuple") or not inner.endswith(">"):
+                self.fail(node, f"{owner}.{key}() の戻り値 {result}")
+            parts = split_cpp_types(inner[:-1])
+            return Type("tuple" if kind == "pair" else kind, tuple(return_type(p) for p in parts))
+
+        typ = return_type(result)
+        if result == "int":
+            code = f"static_cast<long long>({code})"
+        elif result not in scalar and result != str(typ).replace("long long", "ll").replace(" ", ""):
+            code = f"{self.helper('library_cast')}<{typ}>({code})"
+        return Value(code, typ)
+
     def library_constructor(self, node, name):
         args = node.args
         size = len(args)
         if name == "TupleSegtree" and size == 4 and dotted(args[3]) in COLUMNS:
             args = args[:3]
             size = 3
-        if name in TREES | {"SparseTable"} and size == {
-                "SparseTable": 2, "segtree": 3, "TupleSegtree": 3, "lazy_segtree": 6}[name]:
+        if name == "TupleLazySegtree":
+            # LibraryPlan has verified both optional Columns arguments.
+            # The C++ implementation deduces the widths from the element types.
+            args = args[:6]
+            size = len(args)
+        if name in TREES | {"SparseTable"} and size == (
+                6 if name in LAZY_TREES else 2 if name == "SparseTable" else 3):
             values = self.sequence(node, self.expr(args[0]), "vector")
             item = values.type.element()
             values_cpp = [values, self.callback(args[1], (item, item))]
@@ -1659,12 +1804,17 @@ class CppConverter:
                    "CrossAccumulate": (1,), "RollingHash": (1, 2, 3)}
         if size in arities.get(name, ()):
             return Value(f"{name}({', '.join(str(self.expr(a)) for a in args)})", Type(name))
+        if name not in TREES | SORTED | arities.keys() | {"SparseTable", "ZobristHash"}:
+            return self.library_call(node, name)
         self.fail(node, f"{name} の初期化")
 
     def library_method(self, node, base, name):
         kind = base.type.kind
         args = node.args
         size = len(args)
+        if kind not in TREES | SORTED | {"UnionFind", "SparseTable", "CrossAccumulate", "Comb",
+                                        "RollingHash", "ZobristHash", "CartesianTree"}:
+            return self.library_call(node, kind, name, base)
         if kind in TREES and name in ("min_left", "max_right") and size == 2:
             check = self.callback(args[1], base.type.args[:1])
             return Value(f"static_cast<long long>({base}.{name}({self.expr(args[0])}, {check}))", INT)
@@ -1677,7 +1827,7 @@ class CppConverter:
         elif kind in TREES:
             item = base.type.args[0]
             methods = {("get", 1): item, ("prod", 2): item, ("all_prod", 0): item, ("set", 2): VOID}
-            if kind == "lazy_segtree":
+            if kind in LAZY_TREES:
                 methods.update({("apply", 3): VOID, ("apply_point", 2): VOID})
             else:
                 methods["add", 2] = VOID
@@ -1757,6 +1907,8 @@ class CppConverter:
 
     def call(self, node):
         name = dotted(node.func)
+        if name in self.program.libraries.functions:
+            return self.library_call(node, name)
         if name in self.program.libraries.classes:
             return self.library_constructor(node, name)
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
@@ -1765,6 +1917,24 @@ class CppConverter:
                 return self.library_method(node, base, node.func.attr)
         if (line := self.int_line(node)) is not None:
             return Value(f"{self.helper('ints')}({line})", Type("vector", (INT,)))
+        if name == "tuple" and self.program.builtin(node.func, "tuple") and len(node.args) == 1 and not node.keywords:
+            parent = self.program.parents[node]
+            if isinstance(parent, ast.ListComp) and parent.elt is node and self.int_line(node.args[0]) is not None:
+                rows = assignment_name(self.program.parents[parent])
+                if rows and self.program.bindings[rows] == 1:
+                    widths = set(row_widths(self.program.parents, rows))
+                    if len(widths) == 1 and 1 <= (width := widths.pop()) <= 32:
+                        seq = self.expr(node.args[0])
+                        return Value(f"{self.helper('fixed_tuple')}<{width}>({seq})", Type("tuple", (INT,) * width))
+            if (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute)
+                    and parent.func.attr in {"apply", "apply_point", "set"} and parent.args and parent.args[-1] is node):
+                tree = self.variables.get(dotted(parent.func.value))
+                if tree and tree.type.kind in LAZY_TREES:
+                    expected = tree.type.args[0 if parent.func.attr == "set" else 1]
+                    seq = self.expr(node.args[0])
+                    if expected.kind == "tuple" and seq.type.kind == "vector" and all(
+                            t == seq.type.element() for t in expected.args):
+                        return Value(f"{self.helper('fixed_tuple')}<{len(expected.args)}>({seq})", expected)
         if (name in ("any", "all") and len(node.args) == 1 and not node.keywords
                 and isinstance(node.args[0], ast.GeneratorExp) and self.program.builtin(node.func, name)):
             return self.child_scope().comprehension(node.args[0], reduction=name)

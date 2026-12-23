@@ -16,7 +16,7 @@ import tokenize
 
 from pypy_ir import (
     BINARY_READERS, BINARY_STDIN, DYNAMIC_LOOKUP, READERS, STDIN, INT_MIN, INT_MAX, Program,
-    assignment_name, integer_value,
+    assignment_name, integer_value, modulus_value, residue_bound, row_widths, simple_arithmetic,
     binding_counts, binding_name, called, function_body_nodes, named, single_return_expression, terminates,
 )
 
@@ -621,15 +621,6 @@ class Source:
         return b"".join(parts).decode("utf-8"), line_map
 
 
-def modulus_value(node):
-    value = integer_value(node)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub) and integer_value(node.right) == 1:
-        power = integer_value(node.left)
-        if power is not None:
-            value = power - 1
-    return value if value is not None and 0 < value <= INT_MAX else None
-
-
 class Converter(ast.NodeVisitor):
     def __init__(self, program):
         self.program = program
@@ -648,7 +639,12 @@ class Converter(ast.NodeVisitor):
         self.shims = {}
         self.int_methods = set()
         self.diagnostics = {Diagnostic(*item) for item in program.libraries.warnings}
+        for node, code in program.libraries.prefixes.items():
+            start, _ = self.source.span(node)
+            self.source.edit(start, start, code)
         for node, code in program.libraries.edits.items():
+            if isinstance(node, ast.ClassDef) and node.name in {"Comb", "SmallComb"} and "pow(" in code:
+                code = code.replace("pow(", self.shim("mod_pow") + "(")
             self.source.edit(*self.source.span(node), code)
         self.mutated_paths = program.mutated_paths
         self.cache_references = set()
@@ -656,6 +652,7 @@ class Converter(ast.NodeVisitor):
         self.byte_buffers = set()
         self.list_slices = set()
         self.flag_buffers = set()
+        self.sized_buffers = set()
         self.skip = set()
 
     def wrap(self, node, prefix, suffix=")"):
@@ -1135,6 +1132,7 @@ class Converter(ast.NodeVisitor):
         nodes = list(function_body_nodes(statements))
         counts = binding_counts(n for n in nodes if n not in self.skip)
         assignments = {assignment_name(n): n.value for n in nodes if assignment_name(n)}
+        self.prepare_sized_buffers(nodes, counts)
         self.prepare_bounded_products(statements, counts)
         for update, initial, total in self.program.divided_sums(nodes, counts, assignments):
             self.wrap(initial, "float(")
@@ -1253,6 +1251,27 @@ class Converter(ast.NodeVisitor):
         self.replace(conversion.func, self.shim("output_item"))
         self.replace(join, f"{self.shim('join_values')}({self.source.segment(join.func.value)}, {target.id})")
         self.skip.add(join)
+
+    def prepare_sized_buffers(self, nodes, counts):
+        if self.bindings["bytearray"]:
+            return
+        calls = [n for n in nodes if called(n, "bytearray") and len(n.args) == 1 and not n.keywords]
+        if not calls:
+            return
+
+        def is_size(value):
+            return (integer_value(value) is not None or called(value, "len") and not self.bindings["len"]
+                    or isinstance(value, ast.BinOp) and isinstance(value.op, ast.LShift)
+                    and integer_value(value.left) is not None)
+
+        # Include chained assignments like z = self.z = 1 << log.
+        sizes = {t.id for n in nodes if isinstance(n, ast.Assign) and is_size(n.value)
+                 for t in n.targets if isinstance(t, ast.Name) and counts[t.id] == 1}
+        sizes.update(self.input_integers)
+        for call in calls:
+            arg = call.args[0]
+            if is_size(arg) or isinstance(arg, ast.Name) and arg.id in sizes:
+                self.sized_buffers.add(call)
 
     def only_flag_access(self, name, call):
         # A byte is enough when the buffer never escapes and its elements are
@@ -1559,7 +1578,7 @@ class Converter(ast.NodeVisitor):
         name = assignment_name(self.parents[rows])
         if not name:
             return
-        widths = set(self.row_widths(nodes, name))
+        widths = set(row_widths(nodes, name))
         if self.bindings[name] == 1 and self.parents[self.parents[rows]] is self.tree:
             for ref in self.program.uses_of(name):
                 sub = self.parents[ref]
@@ -1581,7 +1600,7 @@ class Converter(ast.NodeVisitor):
             for arg, param in zip(use.args, params):
                 if not named(arg, name):
                     continue
-                widths.update(self.row_widths(function_body_nodes(function.body), param.arg))
+                widths.update(row_widths(function_body_nodes(function.body), param.arg))
                 if function.name == "__init__" and isinstance(rows, ast.ListComp):
                     widths.update(len(a.elts) for a in use.args if isinstance(a, ast.Tuple))
         if len(widths) == 1:
@@ -1604,7 +1623,14 @@ class Converter(ast.NodeVisitor):
               and any(isinstance(n, ast.Starred) and isinstance(n.ctx, ast.Store)
                       and named(n.value, value.id) for n in nodes)):
             constructor = assignments.get(parent.func.value.id)
-            if (isinstance(constructor, ast.Call) and isinstance(constructor.func, ast.Name)
+            if (called(constructor, "TupleLazySegtree") and "TupleLazySegtree" in self.program.libraries.classes
+                    and parent.func.attr in {"apply", "apply_point", "set"} and parent.args and parent.args[-1] is call):
+                identity = constructor.args[2 if parent.func.attr == "set" else 5]
+                if isinstance(identity, ast.Name):
+                    identity = assignments.get(identity.id)
+                if isinstance(identity, ast.Tuple):
+                    widths.add(len(identity.elts))
+            elif (isinstance(constructor, ast.Call) and isinstance(constructor.func, ast.Name)
                     and constructor.func.id in self.constructors):
                 widths.update(len(a.elts) for a in constructor.args if isinstance(a, ast.Tuple))
         if len(widths) == 1:
@@ -1625,20 +1651,6 @@ class Converter(ast.NodeVisitor):
             self.wrap(expression, f"{helper}(")
         else:
             self.source.edit(*self.source.span(expression.func), helper)
-
-    @staticmethod
-    def row_widths(nodes, name):
-        for loop in nodes:
-            if not isinstance(loop, (ast.For, ast.comprehension)):
-                continue
-            target = loop.target
-            rows = loop.iter
-            if (called(rows, "enumerate") and rows.args and isinstance(target, ast.Tuple)
-                    and len(target.elts) == 2):
-                rows, target = rows.args[0], target.elts[1]
-            if (named(rows, name) and isinstance(target, ast.Tuple)
-                    and not any(isinstance(item, ast.Starred) for item in target.elts)):
-                yield len(target.elts)
 
     def normalize_constructor_receiver(self, method):
         parameters = method.args.posonlyargs + method.args.args
@@ -2226,6 +2238,8 @@ class Converter(ast.NodeVisitor):
                 self.skip.add(arg)
                 if flags:
                     return True
+            elif node in self.sized_buffers:
+                self.source.edit(*self.source.span(node.func), self.shim("zeros"))
             elif self.from_binary_read(arg) and not any(self.bindings[n] for n in ("list", "map", "ord")):
                 self.source.edit(*self.source.span(node.func), "list")
                 self.wrap(arg, "map(ord, ")
@@ -2362,10 +2376,9 @@ class Converter(ast.NodeVisitor):
                 and called(left.left, "sum") and called(left.right, "sum") and not self.bindings["sum"]
                 and all(len(call.args) == 1 and isinstance(call.args[0], ast.Subscript) and not call.keywords
                         for call in (left.left, left.right)))
-        simple = all(isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Subscript,
-                                    ast.BinOp, ast.Add, ast.Sub, ast.Mult))
-                     or isinstance(n, ast.Constant) and type(n.value) is int for n in ast.walk(left))
-        if not square and not sums and bound <= 3037000499:
+        simple = simple_arithmetic(left)
+        wide = square or sums or bound > 3037000499 or (simple and residue_bound(left, bound) > INT_MAX)
+        if not wide:
             if (simple and isinstance(right, ast.Attribute) and isinstance(left, ast.BinOp)
                     and not self.bindings["divmod"] and not self.bindings["*"]):
                 return self.replace(node, f"{self.shim('field_mod')}({self.source.segment(left)}, "

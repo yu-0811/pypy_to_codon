@@ -143,7 +143,8 @@ print(m * m % ((1 << 61) - 1))
 print(10**10 * 10**10)
 """
         code, diagnostics = convert_source(source, target="cpp")
-        self.assertEqual([d.line for d in diagnostics], [4, 5, 6, 7])
+        self.assertEqual([d.line for d in diagnostics], [4, 5, 7])
+        self.assertIn("__int128_t(v_m) * __int128_t(v_m)", code)
         self.assertIn("py_pow_mod_auto", code)
         self.assertIn("__int128", diagnostics[-1].message)
 

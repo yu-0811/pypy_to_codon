@@ -479,6 +479,18 @@ print([i for i in range(9) if flags[i]])
             with self.subTest(use=use):
                 self.assertIn("flags = [1] * 9", converted_body(convert_source(source + use)[0]))
 
+    def test_sized_bytearray_requires_integer_size(self):
+        source = """z = 1 << input_shift
+flags = bytearray(z)
+print(bytearray(5), bytearray(len(flags)))
+"""
+        body = converted_body(convert_source(source)[0])
+        self.assertIn("flags = _p2c_zeros(z)", body)
+        self.assertIn("print(_p2c_zeros(5), _p2c_zeros(len(flags)))", body)
+        for prefix in ("z = [1, 2]", "z = 8\nz = [3]", "bytearray = list\nz = 4"):
+            source = prefix + "\nflags = bytearray(z)\n"
+            self.assertIn("flags = bytearray(z)", converted_body(convert_source(source)[0]))
+
     def test_constructor_and_buffer_edits_compose_with_modulo(self):
         source = '''import sys
 mod = 998244353
@@ -768,6 +780,31 @@ for n in (0, 1, 2, 3, 4, 9007199254740993, 9223372030926249000, 9223372030926249
 for m in (1, 3037000500, 3037000501):
     print(pow(1 - m, 2, m), pow(-9, 3, m), pow(-9, 0, m))
 '''
+        result = self.run_cli(source, b"")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_lazy_tree_flags_and_weighted_sum(self):
+        source = """mod = 998244353
+class Tree:
+    def __init__(s, log):
+        z = s.z = 1 << log
+        s.pend = bytearray(z)
+        s.lz = [0] * z
+    def apply(s, k, f):
+        s.lz[k] = (f + s.lz[k]) % mod if s.pend[k] else f
+        s.pend[k] = 1
+    def get(s, k, x):
+        f = s.lz[k]
+        f2 = f * f % mod
+        f3 = f2 * f % mod
+        f4 = f3 * f % mod
+        return (x[4] + x[3] * 4 * f + x[2] * 6 * f2 + x[1] * 4 * f3 + x[0] * f4) % mod
+tree = Tree(3)
+tree.apply(3, 1)
+# The weighted sum exceeds 2**63 even though each product fits.
+tree.apply(3, mod - 30001)
+print(tree.get(3, (1, mod - 1, mod - 1, mod - 1, 1)), tree.pend[2])
+"""
         result = self.run_cli(source, b"")
         self.assertEqual(result.returncode, 0, result.stderr)
 

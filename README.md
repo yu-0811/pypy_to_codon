@@ -111,24 +111,25 @@ python3 pypy_to_codon.py main.py --target cpp -o main.cpp --test-input sample.in
 - `sum(x*x for x in a)` や `sum(a[l:r])` は一時リストを作らずに集計します。`sum(range(n))` は等差数列の公式を使います。配列の添字は有効な範囲を前提に、境界チェックを省きます。
 - `print(*a)` などの整数列は `to_chars` でまとめて出力します。`ans.append(str(x))` と `print("\n".join(ans))` だけに使うリストでは、整数のまま保持して出力時に文字列に変換します。
 - 3 引数の `pow(a, b, m)` は正の法 `m` が `2**32` 以下なら、符号なし 64 ビットで積と剰余を計算します。法が固定なら `MOD = 10**9 + 7` のように一度だけ代入すると、変換時に計算幅を決められます。入力で法が決まる場合は累乗ループの前に計算幅を選びます。128 ビットの剰余を使う可能性があるときは警告します。
-- 通常の乗算には実行時のオーバーフロー検査を入れません。例えば `(a * b) % m` の積が符号付き 64 ビットを超える場合は、生成された C++ で乗算前に片方の値を `__int128` に変換してください。警告で検出できるのは一部の式だけです。
+- 通常の乗算には実行時のオーバーフロー検査を入れません。法が定数で、剰余を取る前の積や和が 64 ビットを超えうると推定できる一部の式では `__int128` を使います。警告で検出できるのは一部の式だけです。
 
 #### ライブラリの自動差し替え
 
-[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/main/algorithm_library) の Python 版と登録済みの旧版を、クラス定義の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
+[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/main/algorithm_library) の Python 版と登録済みの旧版を、クラスや関数の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
 
-| 変換先 | 差し替え対象 |
-|---|---|
-| C++ と Codon | `UnionFind`、`segtree`、`lazy_segtree`、`TupleSegtree`、`SortedSet`、`SortedMultiset`、`SparseTable`、`CartesianTree`、`CrossAccumulate` |
-| C++ のみ | `Comb`、`RollingHash`、`ZobristHash` |
+`BIT`、`LCA`、`WaveletMatrix`、`scc_dag`、`Comb`、`SmallComb`、`TupleLazySegtree` などは Codon と C++ の両方で差し替えます。C++ では `Comb` と `SmallComb` が同じ実装を使い、`C`、`H`、`nCk` を呼び出せます。
 
 - C++ では `uf.union(x, y)` を `uf.union_(x, y)` に変換します。順序付き集合には順位と添字を扱えるライブラリ実装を使います。データの整数型は原則 `long long` です。ライブラリ内の添字やサイズには `int` も使います。
+- Codon 版の `RollingHash` と `changeable_RollingHash` は、法を省略した場合と、変換時に法が `(1 << 61) - 1` と分かる場合に差し替えます。他の法や実行時に決まる法には通常の変換を使います。文字の数値化は Python 版に合わせます。
+- `TupleLazySegtree` は値と作用のそれぞれに整数またはタプルを使えます。`columns` と `lazy_columns` は位置引数でもキーワード引数でも指定できます。作用が整数の加算なら `ide` は `0` です。
 - 対応する引数やメソッドには制限があります。
 - 定義が一致しない同名クラスや、別名への代入などで互換性を確認できないクラスは差し替えません。Codon は従来の変換を試み、C++ は未対応箇所の行番号を表示します。差し替え後も元のソースは冒頭のコメントに残ります。
 
 ##### ライブラリの同期
 
-ライブラリ側の `main` に `algorithm_library/python/`、`codon/`、`cpp-from-py/` 配下の変更を push すると、`sync-converter.yml` がこのリポジトリの `sync-libraries.yml` を起動します。同期対象は `update_libraries.py` の `PATHS` に登録した実装とその依存ファイルです。
+ライブラリ側の `main` に `algorithm_library/python/`、`codon/`、`cpp-from-py/` 配下の変更を push すると、`sync-converter.yml` がこのリポジトリの `sync-libraries.yml` を起動します。`update_libraries.py` は `python/` 以下のファイルを再帰的に調べ、同じ相対パスにある `codon/*.py` と `cpp-from-py/*.cpp` を変換先ごとに照合します。ファイル内の同名の公開クラスと関数が候補になるため、新しいライブラリを登録一覧に追記する必要はありません。
+
+テンプレートや未完成のサンプルは `SKIP`、引数や計算結果に互換性のない実装は `EXCLUDE` で除外します。別ファイルに同名の定義が複数あるなど、対応を特定できない場合も差し替えません。検出した定義は `libraries.json` の `classes` と `functions` に記録します。`module` は Codon 版、`file` は C++ 版の参照先です。C++ では呼び出しの引数や戻り値の型に応じて追加の変換処理が必要な場合があります。
 
 初回は変換側のワークフローを先に `main` に配置します。ライブラリ側の Actions シークレット `PYPY_TO_CODON_TOKEN` には、変換リポジトリの Actions に書き込み権限を持つ fine-grained PAT を指定します。未設定時は既存の `GH_PAT` を使用します。通知に失敗した場合も変換側の Actions から「Sync competitive programming libraries」を手動実行できます。
 

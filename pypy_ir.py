@@ -37,6 +37,44 @@ def integer_value(node):
     return None
 
 
+def modulus_value(node):
+    value = integer_value(node)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub) and integer_value(node.right) == 1:
+        power = integer_value(node.left)
+        if power is not None:
+            value = power - 1
+    return value if value is not None and 0 < value <= INT_MAX else None
+
+
+def simple_arithmetic(left):
+    return all(isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Subscript,
+                            ast.BinOp, ast.Add, ast.Sub, ast.Mult))
+             or isinstance(n, ast.Constant) and type(n.value) is int for n in ast.walk(left))
+
+
+# Individual products of residues may fit in int while their weighted
+# sum overflows before the final reduction. Cap the estimate at 2**63.
+def residue_bound(expr, bound):
+    if isinstance(expr, ast.BinOp):
+        a, b = residue_bound(expr.left, bound), residue_bound(expr.right, bound)
+        return min(INT_MAX + 1, a * b if isinstance(expr.op, ast.Mult) else a + b)
+    return abs(expr.value) if isinstance(expr, ast.Constant) else bound - 1
+
+
+def row_widths(nodes, name):
+    for loop in nodes:
+        if not isinstance(loop, (ast.For, ast.comprehension)):
+            continue
+        target = loop.target
+        rows = loop.iter
+        if (called(rows, "enumerate") and rows.args and isinstance(target, ast.Tuple)
+                and len(target.elts) == 2):
+            rows, target = rows.args[0], target.elts[1]
+        if (named(rows, name) and isinstance(target, ast.Tuple)
+                and not any(isinstance(item, ast.Starred) for item in target.elts)):
+            yield len(target.elts)
+
+
 def binding_name(node, alias):
     if isinstance(node, ast.Import):
         return alias.asname or alias.name.partition(".")[0]

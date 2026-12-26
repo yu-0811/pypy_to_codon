@@ -22,27 +22,6 @@ EXCLUDE = {
 }
 # Snippets with an input loop, placeholders or example operations.
 SKIP = {"template", "ICPCtemplate", "techniques/Mos_algorithm"}
-# Keep recognizing submissions copied from the previous pin (001fe0ec).
-# The sync workflow uses a shallow checkout without those Python sources.
-PREVIOUS = {
-    "data_structure/LazySegtree": ("lazy_segtree", "5fddec7ec347c331e6ad4d2387e7f91f0493ae39cb1b739fbf3a45259e7784e8"),
-    "data_structure/TupleLazySegtree": ("TupleLazySegtree", "3ca35d539c1dafe9fd9e5f3b71051d003c395aea2df533e8677e68ffb1362040"),
-    "math/modComb": ("Comb", "267de27b41d8f8072e8da2d34806bbb01671ec7f4c59ffe929977732e69a49b3"),
-}
-# Only these previously reviewed definitions are added to the upstream versions.
-LEGACY = {
-    "UnionFind": ["abc177_d_76889045"],
-    "segtree": ["abc435_f_71516021", "abc457_e_75673975", "abc461_e_77279294",
-                "abc478_f_81231182", "abc484_f_80837010"],
-    "lazy_segtree": ["abc438_d_72019320", "abc473_f_80285771", "abc483_d_80725749"],
-    "TupleSegtree": ["abc483_c_80725586"],
-    "SortedSet": ["abc440_d_72665794", "abc449_e_74103152"],
-    "SortedMultiset": ["abc441_e_72547273"],
-    "CartesianTree": ["abc435_f_71542294"],
-    "CrossAccumulate": ["arc205_a_79310018"],
-    "Comb": ["abc459_e_76083227"],
-    "ZobristHash": ["abc485_d_81024141"],
-}
 
 
 def discover(files):
@@ -90,6 +69,14 @@ def codon_source(path, source):
         source = source.replace("ord(c) + 1", "((ord(c) - 96 + _ROLLING_HASH_MOD) % _ROLLING_HASH_MOD)")
     if path == "techniques/RunLengthCompression":
         source = source.replace("run_length_compression(S: str)", "run_length_compression(S)")
+    if path == "graph/LCA":
+        # Codon indexes unpacked pairs, but map(int, ...) yields a generator.
+        source = source.replace("        for u, v in E:", """        for edge in E:
+            if isinstance(edge, Generator):
+                u = next(edge)
+                v = next(edge)
+            else:
+                u, v = edge""")
     if path == "graph/UnionFind":
         source = source.replace("import defaultdict", "import defaultdict as _p2c_defaultdict").replace(
             "defaultdict(list)", "_p2c_defaultdict(list)")
@@ -206,14 +193,10 @@ def generate(repo, latest=False):
         data["cpp"][path] = {"requires": deps, "code": code.strip().splitlines()}
 
     for path, targets in discover(files):
-        variants = [read(f"python/{path}.py")]
-        if path == "data_structure/TupleLazySegtree":
-            variants.append((ROOT / "benchmarks/libraries/TupleLazySegtree.py").read_text(encoding="utf-8"))
         definitions = {}
-        for source in variants:
-            for node in ast.parse(source).body:
-                if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
-                    definitions.setdefault(node.name, []).append(node)
+        for node in ast.parse(read(f"python/{path}.py")).body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                definitions.setdefault(node.name, []).append(node)
         imports, parts = [], {}
         if "codon" in targets:
             source = codon_source(path, read(targets["codon"]))
@@ -275,9 +258,6 @@ def generate(repo, latest=False):
                 entry["module"] = path
             if not column and "file" not in entry and "module" not in entry:
                 continue
-            for task in LEGACY.get(name, []):
-                text = (ROOT / "benchmarks/yuuut/solutions" / (task + ".py")).read_text(encoding="utf-8")
-                nodes.extend(n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == name)
             table = data["functions" if function else "classes"]
             if name in table:
                 if not column:
@@ -287,8 +267,6 @@ def generate(repo, latest=False):
                     continue
                 entry = table[name]
             entry["versions"] = list(dict.fromkeys(entry["versions"] + [fingerprint(n) for n in nodes]))
-            if path in PREVIOUS and name == PREVIOUS[path][0] and PREVIOUS[path][1] not in entry["versions"]:
-                entry["versions"].append(PREVIOUS[path][1])
             table[name] = entry
     for table in (data["classes"], data["functions"]):
         for key in list(table):

@@ -209,16 +209,10 @@ class LibraryPlan:
                 columns = [n for n in definitions if n.name in COLUMNS]
                 if any(bindings[col] > int(any(n.name == col for n in columns)) for col in COLUMNS):
                     continue
-                table = next((s for s in tree.body if assignment_name(s) == "COLUMN_TYPES"), None)
-                if table:
-                    if ast.unparse(table.value) != "{2: Columns2, 3: Columns3}":
-                        continue
-                    extras[table] = ""
                 column_args = {c.args[3] for c in calls if len(c.args) == 4}
                 if (any(fingerprint(n) not in known[n.name]["versions"] for n in columns)
-                        or any(named(n, "COLUMN_TYPES") and isinstance(n.ctx, ast.Load) for n in external)
                         or any(isinstance(n, ast.Name) and n.id in COLUMNS and n not in column_args
-                               and parents.get(parents[n]) not in extras for n in external)):
+                               for n in external)):
                     continue
                 extras.update(dict.fromkeys(columns, ""))
             private = known[name].get("private", {})
@@ -281,7 +275,7 @@ class LibraryPlan:
         parts = list(entry.get("requires", ()))
         parts.extend(module + "/" + p for p in entry["parts"])
         code = "\n".join(line for part in parts for line in catalog()["codon"][part])
-        # Avoid exposing differences in private attributes of old versions.
+        # The injected implementation may have different internal attributes.
         targets = set()
         if not function:
             for call in calls:

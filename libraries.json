@@ -146,8 +146,7 @@
         "CartesianTree"
       ],
       "versions": [
-        "8542898b163e88e9eaa0240786995526d8239121eca26d42c4e23b5c54d0f601",
-        "395b4cf4c196d7228eccf728f10d15affe004deaf7207964edf11b75a6dbdc00"
+        "8542898b163e88e9eaa0240786995526d8239121eca26d42c4e23b5c54d0f601"
       ]
     },
     "Columns2": {
@@ -205,10 +204,7 @@
         "Comb"
       ],
       "versions": [
-        "a89fc0fffb059861cdeb031448b0790a82759d041e69db264188c8d7615c15cb",
-        "acf8abb0f25127904a870feda75cb5154566f91ce2d8d16ff7137b1dbf03b022",
-        "299f832df15a5aacf7060c47585fa4c4bd510cdba1435c90b3206f745b6ee55e",
-        "267de27b41d8f8072e8da2d34806bbb01671ec7f4c59ffe929977732e69a49b3"
+        "a89fc0fffb059861cdeb031448b0790a82759d041e69db264188c8d7615c15cb"
       ]
     },
     "CrossAccumulate": {
@@ -228,8 +224,7 @@
         "CrossAccumulate"
       ],
       "versions": [
-        "a1ce420ef288cb734f2bdb9b1c54f851ff80ebe576f60991a07c2937a6bc799d",
-        "efb444de44fab27b5d9751f32d13e87ac291078e46400c7c3df85203d72ae1e6"
+        "a1ce420ef288cb734f2bdb9b1c54f851ff80ebe576f60991a07c2937a6bc799d"
       ]
     },
     "Deque": {
@@ -464,9 +459,25 @@
           "bool",
           "int u, int v, int via"
         ],
+        "jump": [
+          "int",
+          "int u, int v, int k"
+        ],
+        "kth_ancestor": [
+          "int",
+          "int v, int k"
+        ],
         "lca": [
           "int",
           "int u, int v"
+        ],
+        "path_segments": [
+          "vector<pair<int,int>>",
+          "int u, int v, bool directed = false"
+        ],
+        "subtree_range": [
+          "pair<int,int>",
+          "int v"
         ]
       },
       "file": "cpp-from-py/graph/LCA.cpp",
@@ -475,7 +486,7 @@
         "LCA"
       ],
       "versions": [
-        "b3186107644bf2cfb4b0f655b2ecc8682768ccac4250087540d1cf2ea29f3dab"
+        "77ea9c4548b6319acc381f9903f687c63bc8b95dfc52c206ca4a402fad781490"
       ]
     },
     "LinearImos": {
@@ -1056,8 +1067,7 @@
         "SortedMultiset"
       ],
       "versions": [
-        "bc477e5bc09f6bd37c230eb0437b1dedeec6be37ddc8c4ad68f5c06dafc362f4",
-        "a5ea63f14cea77b0d79d0bdfa3749c050e27b09f332f455dd03d74cfacc8a701"
+        "bc477e5bc09f6bd37c230eb0437b1dedeec6be37ddc8c4ad68f5c06dafc362f4"
       ]
     },
     "SortedSet": {
@@ -1075,9 +1085,7 @@
         "SortedSet"
       ],
       "versions": [
-        "933177409dd83f30dc4f384f7aefce6e28c8d5739895c960345aa06e665d7fc0",
-        "4bdd9aefbb6275490d926468081928ed2ca0dbadbc929a8cb18c939ef5f9eae0",
-        "f0ac2787a9a9c4feaa1cfe150d222e81cb90dc580d0294242ef6e45325408238"
+        "933177409dd83f30dc4f384f7aefce6e28c8d5739895c960345aa06e665d7fc0"
       ]
     },
     "SparseTable": {
@@ -1133,8 +1141,7 @@
         "TupleLazySegtree"
       ],
       "versions": [
-        "0c6af36eafe21faf182f207ffb3cf43f0de8efdef5ed8b531a30704d1a12ccc6",
-        "3ca35d539c1dafe9fd9e5f3b71051d003c395aea2df533e8677e68ffb1362040"
+        "0c6af36eafe21faf182f207ffb3cf43f0de8efdef5ed8b531a30704d1a12ccc6"
       ]
     },
     "TupleSegtree": {
@@ -1164,8 +1171,7 @@
         "TupleSegtree"
       ],
       "versions": [
-        "c1d3d5cc8de25093e3e4c7ab805f9f0bf7dc990cf64bc290bf7a9dacb342c4ab",
-        "60d12fbc56a754b734cc8742191c76614fc719abc8de24408c7a781c100a87c1"
+        "c1d3d5cc8de25093e3e4c7ab805f9f0bf7dc990cf64bc290bf7a9dacb342c4ab"
       ]
     },
     "TwoWayList": {
@@ -1248,8 +1254,7 @@
         "UnionFind"
       ],
       "versions": [
-        "54d25121d1a6c2cb527cd1452b822d67434969891c9b0a652dfda780c84ee5e9",
-        "15647c01a5aae8cd22effa0cf6d83f6e19af960f253ad7511a3cbe1da0e35682"
+        "48e881c3f2c89f5e0ba1ddb7b88ab1fafef8ac14a89225a766d35deed27aa1a2"
       ]
     },
     "VertexAddSubtreeSum": {
@@ -1416,8 +1421,7 @@
       "file": "cpp-from-py/hash/ZobristHash.cpp",
       "versions": [
         "c201d6252426aa14c7aa2c1e509714a706043f6018a338a8458e13301436c136",
-        "56bb6d1c77735a8a272278163cabd0687764a6cc1fb9d9289f890cfc605059d2",
-        "2c6931133310c4d9fcbcc0117b1a3180aac6f6abf5005a0913678a0e8b90db09"
+        "56bb6d1c77735a8a272278163cabd0687764a6cc1fb9d9289f890cfc605059d2"
       ]
     },
     "changeable_RollingHash": {
@@ -1547,11 +1551,7 @@
         "_lazy_storage": "7c1aef9c4ac6f865b037a530bda9567300372365e9b82b08bf22aa1af3549a45"
       },
       "versions": [
-        "7fc9681e87f80928d652aeef158b389723c0c3dc0bcd9b976fdd1a309dd13bb1",
-        "c9f24233acfc0afdacd6804d493b0dc0f1fa43b0128ec13d5704a88d019d3b69",
-        "86189d216d08a082ab1986e7a47ca94f63ca2899c34144237b49b847963ccf91",
-        "d11f68580be84724ef68291b973a4bb59bcfbb655249297ad71bb869b3bbdee4",
-        "5fddec7ec347c331e6ad4d2387e7f91f0493ae39cb1b739fbf3a45259e7784e8"
+        "7fc9681e87f80928d652aeef158b389723c0c3dc0bcd9b976fdd1a309dd13bb1"
       ]
     },
     "maxflow_edge": {
@@ -1635,11 +1635,7 @@
         "segtree"
       ],
       "versions": [
-        "110675ac787005f616b0b9973b73db3250843f84fddc5baec29fed93c712ac90",
-        "c5928676eaf680a76889311139bd09274ae0de5e6d1c73742cfd4289aeed17d6",
-        "a868008cad75625437763ba6241ebf9b37f7fbeba5ef9048c6839ea66468b5d6",
-        "a6841c68d21c446f0d3a1403241648fb12bc280242f7611a5d4b9ec60135d624",
-        "f5edc5e42397857b08c71e8a39e3e5d45b01ffcb5e6c5a7aa8734e3957e4c17a"
+        "110675ac787005f616b0b9973b73db3250843f84fddc5baec29fed93c712ac90"
       ]
     }
   },
@@ -4707,7 +4703,12 @@
       "        tin = self.tin = [0] * (n + 1)",
       "        deg = [0] * (n + 1)",
       "",
-      "        for u, v in E:",
+      "        for edge in E:",
+      "            if isinstance(edge, Generator):",
+      "                u = next(edge)",
+      "                v = next(edge)",
+      "            else:",
+      "                u, v = edge",
       "            deg[u] += 1",
       "            deg[v] += 1",
       "            par[u] ^= v",
@@ -4739,6 +4740,10 @@
       "        jmp[r] = -1",
       "        siz[r] = tin[r] + 1",
       "        dep[r] = tin[r] = 0",
+      "        # 次数の配列を再利用。order[tin[u]] = u、jmp[u] は重いパスの先頭の親。",
+      "        deg.pop()",
+      "        order = self.order = deg",
+      "        order[0] = r",
       "        for u in reversed(que):",
       "            v = par[u]",
       "            dep[u] = dep[v] + 1",
@@ -4753,6 +4758,7 @@
       "                siz[v] += siz[u]",
       "                jmp[u] = v",
       "            siz[u] = b",
+      "            order[tin[u]] = u",
       "",
       "    # u と v の LCA を返す O(log N)",
       "    def lca(self, u, v):",
@@ -4767,6 +4773,58 @@
       "        while l < tin[v]:",
       "            v = jmp[v]",
       "        return v",
+      "",
+      "    # v から k 辺上の祖先。k = 0 なら v、範囲外なら -1。O(log N)",
+      "    def kth_ancestor(self, v, k):",
+      "        dep, jmp = self.dep, self.jmp",
+      "        if k < 0 or k > dep[v]:",
+      "            return -1",
+      "        target = dep[v] - k",
+      "        while jmp[v] >= 0 and dep[jmp[v]] >= target:",
+      "            v = jmp[v]",
+      "        # 同じ重いパスの中では深さの差と tin の差が一致する。",
+      "        return self.order[self.tin[v] - (dep[v] - target)]",
+      "",
+      "    # u から v に向かって k 辺進んだ頂点。範囲外なら -1。O(log N)",
+      "    def jump(self, u, v, k):",
+      "        dep = self.dep",
+      "        a = self.lca(u, v)",
+      "        up = dep[u] - dep[a]",
+      "        if k <= up:",
+      "            return self.kth_ancestor(u, k)",
+      "        return self.kth_ancestor(v, up + dep[v] - dep[a] - k)",
+      "",
+      "    # v 自身を含む部分木の order 上の半開区間 [l, r)。O(1)",
+      "    def subtree_range(self, v):",
+      "        l = self.tin[v]",
+      "        return l, l + self.siz[v]",
+      "",
+      "    # 両端を含む u → v の頂点列を order 上の半開区間 [l, r) に分解。O(log N)",
+      "    # directed=True では逆向きの区間だけ (r, l) で返し、r-1 から l まで読む。",
+      "    def path_segments(self, u, v, directed=False):",
+      "        tin, dep, jmp = self.tin, self.dep, self.jmp",
+      "        d = dep[self.lca(u, v)]",
+      "        left: list[tuple[int, int]] = []",
+      "        right: list[tuple[int, int]] = []",
+      "        # LCA を含む重いパスまで両端から登る。",
+      "        while jmp[u] >= 0 and dep[jmp[u]] >= d:",
+      "            p = jmp[u]",
+      "            r = tin[u] + 1",
+      "            l = r - (dep[u] - dep[p])",
+      "            left.append((r, l) if directed else (l, r))",
+      "            u = p",
+      "        while jmp[v] >= 0 and dep[jmp[v]] >= d:",
+      "            p = jmp[v]",
+      "            r = tin[v] + 1",
+      "            right.append((r - (dep[v] - dep[p]), r))",
+      "            v = p",
+      "        if tin[u] > tin[v]:",
+      "            l, r = tin[v], tin[u] + 1",
+      "            left.append((r, l) if directed else (l, r))",
+      "        else:",
+      "            left.append((tin[u], tin[v] + 1))",
+      "        left.extend(reversed(right))",
+      "        return left",
       "",
       "    # 構築時の根を基準に、u の部分木に v が含まれるか O(1)",
       "    def is_in_subtree(self, u, v):",
@@ -5035,6 +5093,7 @@
       "class UnionFind:",
       "    def __init__(self, n: int):",
       "        self.n = n",
+      "        self._count = n",
       "        # 各頂点の親(1個上の要素)を記入",
       "        # その頂点が根なら -1 以下の値",
       "        # p*-1 がその木のサイズ(要素数)",
@@ -5063,6 +5122,7 @@
       "            x, y = y, x  # x が小さい方になるようにする",
       "        s.p[x] += s.p[y]  # サイズを更新",
       "        s.p[y] = x",
+      "        s._count -= 1",
       "        return x",
       "",
       "    # 要素xが属するグループの要素数を返す O(α(N))",
@@ -5082,9 +5142,9 @@
       "    def roots(s):",
       "        return [i for i, x in enumerate(s.p) if x < 0]",
       "",
-      "    # グループの数を返す O(N)",
+      "    # グループの数を返す O(1)",
       "    def group_count(s):",
-      "        return len(s.roots())",
+      "        return s._count",
       "",
       "    # すべてのグループをリストで返す O(N)",
       "    def all_group_members(s):",
@@ -5406,7 +5466,8 @@
       "            for j in range(len(row)):",
       "                edge = row[j]",
       "                idx = base + j",
-      "                to[idx] = edge.to",
+      "                # 残余容量が 0 の辺は行き先 v を ~v と記録し、BFS は to だけを走査する。",
+      "                to[idx] = edge.to if edge.cap > 0 else ~edge.to",
       "                cap[idx] = edge.cap",
       "                rev[idx] = head[edge.to] + edge.rev_idx",
       "",
@@ -5418,66 +5479,88 @@
       "        limit = Array[int](n)",
       "        sent = Array[int](n)",
       "        path[0] = goal",
-      "        limit[0] = 9223372036854775807",
+      "        targets = Array[int](len(graph[goal]))",
       "",
       "        while True:",
+      "            # 終点には入らずに BFS。終点へ流せる辺を始点からの距離順に集める。",
       "            for i in range(n):",
       "                level[i] = -1",
       "            level[start] = 0",
       "            que[0] = start",
-      "            front, tail = 0, 1",
-      "            # goal の発見時点で、その直前の層まではすべて発見済み。",
-      "            while front < tail and level[goal] < 0:",
+      "            front, tail, count = 0, 1, 0",
+      "            while front < tail:",
       "                v = que[front]",
       "                front += 1",
       "                lv = level[v] + 1",
       "                for e in range(head[v], head[v + 1]):",
-      "                    if cap[e] > 0:",
-      "                        u = to[e]",
-      "                        if level[u] < 0:",
+      "                    u = to[e]",
+      "                    if u >= 0 and level[u] < 0:",
+      "                        if u == goal:",
+      "                            targets[count] = e",
+      "                            count += 1",
+      "                        else:",
       "                            level[u] = lv",
-      "                            if u == goal:",
-      "                                break",
       "                            que[tail] = u",
       "                            tail += 1",
-      "            if level[goal] < 0:",
+      "            if not count:",
       "                break",
       "",
-      "            # goal から層を一つずつ戻り、最短路上で流せる量をまとめて求める。",
+      "            # 最短増加路を塞いだ後も、同じ層を使って通れる長い経路に流す。",
+      "            # 終点以外では必ず 1 層ずつ戻るため、逆辺はこの回の探索に影響しない。",
       "            for i in range(n):",
       "                it[i] = head[i]",
-      "            sp = 0",
       "            sent[0] = 0",
-      "            while sp >= 0:",
-      "                v = path[sp]",
-      "                rem = limit[sp] - sent[sp]",
-      "                if v == start:",
-      "                    sent[sp] = limit[sp]",
-      "                elif rem:",
-      "                    e, end = it[v], head[v + 1]",
-      "                    lv = level[v] - 1",
-      "                    while e < end and (level[to[e]] != lv or cap[rev[e]] <= 0):",
-      "                        e += 1",
-      "                    it[v] = e",
-      "                    if e < end:",
-      "                        sp += 1",
-      "                        path[sp] = to[e]",
-      "                        limit[sp] = min(rem, cap[rev[e]])",
-      "                        sent[sp] = 0",
-      "                        continue",
-      "                    # これ以上流せない頂点はこのフェーズの探索対象から外す。",
-      "                    level[v] = -1",
+      "            for i in range(count):",
+      "                # 終点からの最初の 1 辺だけを指定し、以降は層に沿って逆向きに DFS。",
+      "                last = targets[i]",
+      "                e = rev[last]",
+      "                u = to[e]",
+      "                v = u if u >= 0 else ~u",
+      "                if level[v] < 0:",
+      "                    continue",
+      "                it[goal] = e",
+      "                sp = 1",
+      "                path[1] = v",
+      "                limit[1] = cap[last]",
+      "                sent[1] = 0",
+      "                while sp:",
+      "                    v = path[sp]",
+      "                    rem = limit[sp] - sent[sp]",
+      "                    if v == start:",
+      "                        sent[sp] = limit[sp]",
+      "                    elif rem:",
+      "                        e, end = it[v], head[v + 1]",
+      "                        lv = level[v] - 1",
+      "                        while e < end:",
+      "                            u = to[e]",
+      "                            u = u if u >= 0 else ~u",
+      "                            if level[u] == lv and to[rev[e]] >= 0:",
+      "                                break",
+      "                            e += 1",
+      "                        it[v] = e",
+      "                        if e < end:",
+      "                            sp += 1",
+      "                            path[sp] = u",
+      "                            limit[sp] = min(rem, cap[rev[e]])",
+      "                            sent[sp] = 0",
+      "                            continue",
+      "                        # これ以上流せない頂点はこのフェーズの探索対象から外す。",
+      "                        level[v] = -1",
       "",
-      "                pushed = sent[sp]",
-      "                sp -= 1",
-      "                if sp >= 0:",
+      "                    pushed = sent[sp]",
+      "                    sp -= 1",
       "                    parent = path[sp]",
       "                    e = it[parent]",
+      "                    r = rev[e]",
       "                    if pushed:",
-      "                        cap[rev[e]] -= pushed",
+      "                        # v → parent に流す。容量の変化に合わせて両辺の符号も更新する。",
+      "                        cap[r] -= pushed",
       "                        cap[e] += pushed",
+      "                        to[e] = v",
+      "                        if cap[r] == 0:",
+      "                            to[r] = ~parent",
       "                        sent[sp] += pushed",
-      "                    if level[v] < 0 or cap[rev[e]] == 0:",
+      "                    if level[v] < 0 or cap[r] == 0:",
       "                        it[parent] = e + 1",
       "            total_flow += sent[0]",
       "",
@@ -5878,6 +5961,7 @@
       "                if q == p:",
       "                    break",
       "                mu[j] = -m",
+      "        self.primes = primes",
       "",
       "    def prime_factors(self, n):",
       "        \"\"\"",
@@ -5909,7 +5993,50 @@
       "                n //= p",
       "            for i in range(len(res) * e):",
       "                res.append(res[i] * p)",
-      "        return res"
+      "        return res",
+      "",
+      "    # 以下の変換は 1-indexed の配列を直接更新する。a[0] は使わない。",
+      "    # n = len(a) - 1 として O(n log log n)。途中の和や差が型に収まること。",
+      "    def multiple_zeta(self, a):",
+      "        \"\"\"各 a[i] を i の倍数 j に対する a[j] の総和に置き換える。\"\"\"",
+      "        n = len(a) - 1",
+      "        assert 0 <= n <= self.MAX",
+      "        for p in self.primes:",
+      "            if p > n:",
+      "                break",
+      "            # 降順に足すと i*p, i*p**2, ... の寄与が一度に伝わる。",
+      "            for i in range(n // p, 0, -1):",
+      "                a[i] += a[i * p]",
+      "",
+      "    def multiple_mobius(self, a):",
+      "        \"\"\"multiple_zeta の逆変換。\"\"\"",
+      "        n = len(a) - 1",
+      "        assert 0 <= n <= self.MAX",
+      "        for p in self.primes:",
+      "            if p > n:",
+      "                break",
+      "            for i in range(1, n // p + 1):",
+      "                a[i] -= a[i * p]",
+      "",
+      "    def divisor_zeta(self, a):",
+      "        \"\"\"各 a[i] を i の約数 j に対する a[j] の総和に置き換える。\"\"\"",
+      "        n = len(a) - 1",
+      "        assert 0 <= n <= self.MAX",
+      "        for p in self.primes:",
+      "            if p > n:",
+      "                break",
+      "            for i in range(1, n // p + 1):",
+      "                a[i * p] += a[i]",
+      "",
+      "    def divisor_mobius(self, a):",
+      "        \"\"\"divisor_zeta の逆変換。\"\"\"",
+      "        n = len(a) - 1",
+      "        assert 0 <= n <= self.MAX",
+      "        for p in self.primes:",
+      "            if p > n:",
+      "                break",
+      "            for i in range(n // p, 0, -1):",
+      "                a[i * p] -= a[i]"
     ],
     "math/Triangle/triangle_area2": [
       "def triangle_area2(a: tuple[int, int], b: tuple[int, int], c: tuple[int, int]):",
@@ -9725,9 +9852,9 @@
       "code": [
         "// 辺リストから重軽分解。構築・空間 O(n)、LCA O(log n)。",
         "struct LCA {",
-        "    vector<int> par, dep, siz, tin, jmp;",
+        "    vector<int> par, dep, siz, tin, jmp, order;",
         "    LCA(int n, const vector<pair<int, int>>& edges, int r = 0)",
-        "        : par(n + 1), dep(n + 1, -1), siz(n + 1, 1), tin(n + 1), jmp(n + 1, -1) {",
+        "        : par(n + 1), dep(n + 1, -1), siz(n + 1, 1), tin(n + 1), jmp(n + 1, -1), order(n) {",
         "        // 葉を取り除くとき、残っている隣接頂点の XOR がその葉の親になる。",
         "        vector<int> deg(n + 1), heavy(n + 1, -1), leaves;",
         "        leaves.reserve(n);",
@@ -9752,6 +9879,7 @@
         "        // 逆順なら親の区間が確定済み。重い子を先頭、軽い子を末尾から詰める。",
         "        par[r] = -1;",
         "        dep[r] = 0;",
+        "        order[0] = r;",
         "        auto& end = deg;",
         "        end[r] = siz[r];",
         "        for (auto it = leaves.rbegin(); it != leaves.rend(); ++it) {",
@@ -9766,6 +9894,7 @@
         "                jmp[u] = v;",
         "            }",
         "            end[u] = tin[u] + siz[u];",
+        "            order[tin[u]] = u;",
         "        }",
         "    }",
         "    bool is_in_subtree(int u, int v) const { return tin[u] <= tin[v] && tin[v] < tin[u] + siz[u]; }",
@@ -9777,6 +9906,42 @@
         "            v = jmp[v];",
         "        } while (l < tin[v]);",
         "        return v;",
+        "    }",
+        "    // jmp[v] は重いパスの先頭の親。範囲外なら -1。O(log n)",
+        "    int kth_ancestor(int v, int k) const {",
+        "        if (k < 0 || k > dep[v]) return -1;",
+        "        int target = dep[v] - k;",
+        "        while (jmp[v] >= 0 && dep[jmp[v]] >= target) v = jmp[v];",
+        "        return order[tin[v] - (dep[v] - target)];",
+        "    }",
+        "    // u から v に向かって k 辺進んだ頂点。範囲外なら -1。O(log n)",
+        "    int jump(int u, int v, int k) const {",
+        "        int a = lca(u, v), up = dep[u] - dep[a];",
+        "        if (k <= up) return kth_ancestor(u, k);",
+        "        return kth_ancestor(v, up + dep[v] - dep[a] - k);",
+        "    }",
+        "    // v 自身を含む部分木の order 上の半開区間 [l, r)。O(1)",
+        "    pair<int, int> subtree_range(int v) const { return {tin[v], tin[v] + siz[v]}; }",
+        "    // 両端を含む u → v の半開区間列。directed なら逆向きは (r, l) で返す。O(log n)",
+        "    vector<pair<int, int>> path_segments(int u, int v, bool directed = false) const {",
+        "        int d = dep[lca(u, v)];",
+        "        vector<pair<int, int>> left, right;",
+        "        while (jmp[u] >= 0 && dep[jmp[u]] >= d) {",
+        "            int p = jmp[u], r = tin[u] + 1, l = r - (dep[u] - dep[p]);",
+        "            if (directed) swap(l, r);",
+        "            left.emplace_back(l, r);",
+        "            u = p;",
+        "        }",
+        "        while (jmp[v] >= 0 && dep[jmp[v]] >= d) {",
+        "            int p = jmp[v], r = tin[v] + 1;",
+        "            right.emplace_back(r - (dep[v] - dep[p]), r);",
+        "            v = p;",
+        "        }",
+        "        int l = min(tin[u], tin[v]), r = max(tin[u], tin[v]) + 1;",
+        "        if (directed && tin[u] > tin[v]) swap(l, r);",
+        "        left.emplace_back(l, r);",
+        "        left.insert(left.end(), right.rbegin(), right.rend());",
+        "        return left;",
         "    }",
         "    int get_distance(int u, int v) const { return dep[u] + dep[v] - 2 * dep[lca(u, v)]; }",
         "    bool is_on_path(int u, int v, int via) const {",
@@ -9934,9 +10099,10 @@
       "code": [
         "struct UnionFind {",
         "    int n;",
+        "    int component_count;",
         "    vector<int> p;",
         "",
-        "    UnionFind(int n_) : n(n_), p(n, -1) {}",
+        "    UnionFind(int n_) : n(n_), component_count(n), p(n, -1) {}",
         "",
         "    int root(int x) {",
         "        int r = x;",
@@ -9957,6 +10123,7 @@
         "        if (p[x] > p[y]) swap(x, y);",
         "        p[x] += p[y];",
         "        p[y] = x;",
+        "        --component_count;",
         "        return x;",
         "    }",
         "",
@@ -9975,7 +10142,7 @@
         "            if (p[i] < 0) res.push_back(i);",
         "        return res;",
         "    }",
-        "    int group_count() const { return (int)roots().size(); }",
+        "    int group_count() const { return component_count; }",
         "    vector<vector<long long>> all_group_members() {",
         "        vector<int> index(n, -1);",
         "        vector<vector<long long>> res;",
@@ -13470,7 +13637,7 @@
         "hopcroft_karp"
       ],
       "versions": [
-        "6705c3bcd57f7f0a9275d1235c6e8b3205c21405fd95c51f1f640146ce5d6501"
+        "5a82e73af8d05b5963782949ff15a43a3eb516e7689ce83a4fc1774a213fad0d"
       ]
     },
     "hungarian": {
@@ -15067,5 +15234,5 @@
     }
   },
   "generated_by": "update_libraries.py",
-  "revision": "f10a391313dc27494a2325f375d9d0cb71464800"
+  "revision": "46562cc68da311eab4b0fc2e09619cff4b5dab45"
 }

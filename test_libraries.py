@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import update_libraries
-from pypy_libraries import catalog
+from pypy_libraries import catalog, fingerprint
 
 from pypy_to_codon import convert_with_locations
 
@@ -24,10 +24,14 @@ def definition(task, name):
     return ast.get_source_segment(source, cls) + "\n"
 
 
-UNION = definition("abc177_d_76889045", "UnionFind")
-SEG = definition("abc435_f_71516021", "segtree")
+def library_source(name):
+    return (Path(__file__).parent / "benchmarks/libraries" / (name + ".py")).read_text(encoding="utf-8")
+
+
+UNION = library_source("UnionFind")
+SEG = definition("abc478_f_81231182", "segtree")
 HASH = definition("abc484_c_81391515", "RollingHash")
-MUTABLE_HASH = (Path(__file__).parent / "benchmarks/libraries/changeable_RollingHash.py").read_text(encoding="utf-8")
+MUTABLE_HASH = library_source("changeable_RollingHash")
 
 
 class LibraryTest(unittest.TestCase):
@@ -38,8 +42,8 @@ class LibraryTest(unittest.TestCase):
                 result = convert_with_locations(source, target=target)
                 lines = result.source.split("\n")
                 self.assertEqual(len(lines), len(result.line_map))
-                self.assertIn("competitive-programming-library", result.source)
-                self.assertIn("class UnionFind()", result.source)  # original source comment
+                self.assertIn("competitive-programming-library @", result.source)
+                self.assertIn("class UnionFind:", result.source)  # original source comment
                 generated = "v_uf.union_" if target == "cpp" else "print(uf.union"
                 index = next(i for i, line in enumerate(lines)
                              if generated in line and not line.startswith(("#", "//")))
@@ -47,9 +51,9 @@ class LibraryTest(unittest.TestCase):
                 self.assertEqual(result.original_lines, source.split("\n"))
 
     def test_edited_class_is_not_replaced(self):
-        source = UNION.replace("return self.parents[x]", "return 123") + "uf = UnionFind(3)\n"
+        source = UNION.replace("return s._count", "return 123") + "uf = UnionFind(3)\n"
         result = convert_with_locations(source)
-        self.assertNotIn("competitive-programming-library", result.source)
+        self.assertNotIn("competitive-programming-library @", result.source)
         self.assertTrue(any("登録版" in d.message for d in result.diagnostics))
         with self.assertRaises(SyntaxError):
             convert_with_locations(source, target="cpp")
@@ -57,20 +61,14 @@ class LibraryTest(unittest.TestCase):
     def test_unused_and_rebound_classes(self):
         for target in ("codon", "cpp"):
             result = convert_with_locations(SEG + "print(1)\n", target=target)
-            self.assertNotIn("competitive-programming-library", result.source)
+            self.assertNotIn("competitive-programming-library @", result.source)
         for suffix in ("UnionFind = int\n", "alias = UnionFind\n", "print(globals())\n"):
-            self.assertNotIn("competitive-programming-library", convert_with_locations(UNION + suffix).source)
-        source = UNION + "uf = UnionFind(4)\nprint(uf.parents)\n"
-        self.assertNotIn("competitive-programming-library", convert_with_locations(source).source)
+            self.assertNotIn("competitive-programming-library @", convert_with_locations(UNION + suffix).source)
+        source = UNION + "uf = UnionFind(4)\nprint(uf.p)\n"
+        self.assertNotIn("competitive-programming-library @", convert_with_locations(source).source)
 
     def test_sorted_dependencies_are_inlined_once(self):
-        source = """import math
-from bisect import bisect_left, bisect_right
-from typing import Generic, Iterable, Iterator, TypeVar
-T = TypeVar('T')
-""" + definition("abc441_e_72547273", "SortedMultiset") + """
-T = TypeVar('T')
-""" + definition("abc449_e_74103152", "SortedSet") + """
+        source = library_source("SortedMultiset") + library_source("SortedSet") + """
 s = SortedSet([2, 1, 1])
 m = SortedMultiset([2, 1, 1])
 print(s[-1], m.index_right(1), 1 in s)
@@ -83,11 +81,17 @@ print(s[-1], m.index_right(1), 1 in s)
         self.assertIn("v_s.contains", result.source)
 
     def test_codon_dependencies_and_columns(self):
-        result = convert_with_locations(submission("abc438_d_72019320"))
+        result = convert_with_locations(library_source("LazySegtree") + """
+def add(x, y): return x + y
+seg = lazy_segtree([0], add, 0, add, add, 0)
+""")
         self.assertEqual(result.source.count("def _p2c_library_bit_length("), 1)
-        result = convert_with_locations(submission("abc483_c_80725586"))
+        result = convert_with_locations(library_source("TupleSegtree") + """
+def op(a, b): return (a[0] + b[0], a[1] + b[1])
+seg = TupleSegtree([(1, 2)], op, (0, 0), Columns2)
+""")
         self.assertIn("_tuple_segtree_static", result.source)
-        self.assertNotIn("\nCOLUMN_TYPES =", result.source)
+        self.assertEqual(result.source.count("\nclass Columns2:"), 1)
 
     def test_rolling_hash_modulus_selection(self):
         for name, library in (("RollingHash", HASH), ("changeable_RollingHash", MUTABLE_HASH)):
@@ -129,7 +133,7 @@ print(RollingHash(S=text, base=17).get_hash(0, 8))
             self.assertEqual(subprocess.check_output(["codon", "run", path]), expected)
 
     def test_tuple_lazy_segtree(self):
-        library = (Path(__file__).parent / "benchmarks/libraries/TupleLazySegtree.py").read_text(encoding="utf-8")
+        library = library_source("TupleLazySegtree")
         source = library + """
 def op(a, b):
     return (a[0]+b[0], a[1]+b[1], 0, 0, 0)
@@ -170,7 +174,7 @@ print(s.prod(1, 3))
 """), b"19\n24\n")
 
     def test_comb_and_small_comb(self):
-        source = (Path(__file__).parent / "benchmarks/libraries/modComb.py").read_text(encoding="utf-8") + """
+        source = library_source("modComb") + """
 a = Comb(4, 35)
 b = SmallComb(4, 35)
 print(a.C(4, 2), a.H(2, 3), b.nCk(9, 3))
@@ -217,6 +221,11 @@ long long increment(long long n) { return bump(n); }
                      "python/nested/only.py": "def twice(x): return 2*x",
                      "codon/nested/only.py": "def twice(x): return x+x",
                      "python/unpaired.py": "class Missing: pass"}
+            # Only definitions in this checkout may enter the catalog.
+            for path, name in (("graph/UnionFind", "UnionFind"), ("math/modComb", "Comb"),
+                               ("data_structure/TupleLazySegtree", "TupleLazySegtree")):
+                for lang in ("python", "codon"):
+                    files[f"{lang}/{path}.py"] = f"class {name}: pass"
             for file, content in files.items():
                 path = repo / "algorithm_library" / file
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,6 +240,10 @@ long long increment(long long n) { return bump(n); }
                 update_libraries.generate(repo)
                 self.assertEqual(catalog_path.read_bytes(), expected)
             data = json.loads(expected)
+            for name in ("UnionFind", "Comb", "TupleLazySegtree"):
+                node = ast.parse(f"class {name}: pass").body[0]
+                self.assertEqual(data["classes"][name]["versions"], [fingerprint(node)])
+            self.assertNotIn("Columns2", data["classes"])
             self.assertNotIn("Missing", data["classes"])
             self.assertNotIn("file", data["functions"]["twice"])
             self.assertIn("module", data["functions"]["twice"])
@@ -258,6 +271,19 @@ long long increment(long long n) { return bump(n); }
         for name in ("Comb", "SmallComb", "TupleLazySegtree"):
             self.assertIn("module", data["classes"][name])
             self.assertIn("file", data["classes"][name])
+
+    @unittest.skipUnless(shutil.which("codon"), "requires Codon")
+    def test_codon_lca_edge_iterables(self):
+        source = "\n".join(catalog()["codon"]["graph/LCA/LCA"]) + """
+edges = (map(int, row.split()) for row in ["0 1", "1 2"])
+print(LCA(3, edges).jump(0, 2, 1))
+print(LCA(3, [(0, 1), (1, 2)]).jump(0, 2, 1))
+print(LCA(3, [[0, 1], [1, 2]]).jump(0, 2, 1))
+"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "lca.py"
+            path.write_text(source, encoding="utf-8")
+            self.assertEqual(subprocess.check_output(["codon", "run", path]), b"1\n1\n1\n")
 
     def test_standalone_program(self):
         source = UNION + SEG + """

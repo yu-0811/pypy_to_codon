@@ -115,7 +115,7 @@ python3 pypy_to_codon.py main.py --target cpp -o main.cpp --test-input sample.in
 
 #### ライブラリの自動差し替え
 
-[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/main/algorithm_library) の Python 版と登録済みの旧版を、クラスや関数の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
+[competitive-programming-library](https://github.com/yu-0811/competitive-programming-library/tree/main/algorithm_library) の同期対象リビジョンにある Python 版だけを、クラスや関数の構文木で識別します。空白やコメントは判定に影響しません。必要な実装と依存コードを出力に展開するため、提出時に追加ファイルは不要です。変換時に GitHub へアクセスすることもありません。
 
 `BIT`、`LCA`、`WaveletMatrix`、`scc_dag`、`Comb`、`SmallComb`、`TupleLazySegtree` などは Codon と C++ の両方で差し替えます。C++ では `Comb` と `SmallComb` が同じ実装を使い、`C`、`H`、`nCk` を呼び出せます。
 
@@ -135,7 +135,7 @@ python3 pypy_to_codon.py main.py --target cpp -o main.cpp --test-input sample.in
 
 同期時はライブラリの最新の `main` から `libraries.json` を再生成します。差分があれば単体テストとライブラリを使う提出のコンパイル・出力比較を実行します。テストした内容と一致する場合のみ、変換側の `main` に `libraries.json` を自動コミットして Pages を更新します。ブランチ保護で直接 push が禁止されている場合は反映できません。
 
-手元では Python 3.12 以降で `python3 update_libraries.py --latest ../competitive-programming-library` を実行し、`python3 -m benchmarks.check_libraries` で検証できます。`--latest` はローカルの HEAD を使い、省略時は `libraries.json` の `revision` に固定します。旧版の定義は `benchmarks/yuuut/solutions/` の指定した提出から読み取ります。
+手元では Python 3.12 以降で `python3 update_libraries.py --latest ../competitive-programming-library` を実行し、`python3 -m benchmarks.check_libraries` で検証できます。`--latest` はローカルの HEAD を使い、省略時は `libraries.json` の `revision` に固定します。同期のたびに登録内容を作り直し、過去のリビジョンや提出コードから旧定義を追加することはありません。
 
 #### コンパイル確認・サンプル入力での出力比較
 
